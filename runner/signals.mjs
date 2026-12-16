@@ -1,21 +1,12 @@
-// Pure signal classifier for the lane supervisor: no imports, no side effects.
-//
-// A worker that is waiting on a human decision, or that hit an environment failure it cannot fix
-// alone, must reach the lead in seconds instead of looping unseen. The supervisor calls
-// classifySignal() on the worker's finished reply text and on failed tool output; a non-null result
-// becomes S.blocker, so `ca wait`, `ca status` and the dashboard surface it at once.
-//
-// It stays quiet for noise: quoted code and fenced snippets, rhetorical questions, review sessions,
-// and the transient network or rate-limit errors the supervisor already retries.
+// Signal classifier for the lane supervisor: turns a worker reply or failed tool output into S.blocker.
+// Quiet for noise: quoted/fenced text, rhetorical questions, review sessions and transient network errors.
 
 export const DECISION = 'decision'; // the worker asks the lead to decide or to grant permission
 export const ENV = 'env';           // an actionable environment failure (commit refused, missing tool)
 export const SANDBOX_CHECK = 'sandbox-check'; // the worker ran a lane CHECK line directly in its sandbox
 export const REPEAT_FAIL = 'repeat-fail';     // the same tool keeps failing with no progress
 
-// The worker must run this lane's CHECK lines through tasks/<task>.lane/check.mjs: the runner runs them
-// outside the sandbox, where the loopback network works. A bash command that runs a CHECK line (or a
-// checks/*.check.* file) directly hangs the worker, so return the offending command, else ''.
+// A bash command that runs a lane CHECK line directly hangs in the sandbox; return the offending command, else "".
 export function directCheckInvocation(command, { checks = [], helper = '' } = {}) {
   const cmd = String(command == null ? '' : command).replace(/\s+/g, ' ').trim();
   if (!cmd) return '';
@@ -30,24 +21,20 @@ export function directCheckInvocation(command, { checks = [], helper = '' } = {}
 }
 
 export const REPEAT_FAIL_LIMIT = 3;
-// Track one tool command's failures. prev = { n, commits } (commits = the lane commit count when it
-// first failed). Returns the next counter and whether this is the same command failing again with no
-// progress (no new commit since it started) past the limit.
+// Track one command's failures; repeat is true when it fails past the limit with no new commit.
 export function noteFailure(prev, { commits, limit = REPEAT_FAIL_LIMIT } = {}) {
   const st = prev && prev.commits === commits ? { n: (prev.n || 0) + 1, commits } : { n: 1, commits };
   return { state: st, repeat: st.n >= limit };
 }
 
-// A stable key for "the same tool doing the same thing", so repeated failures of one command collapse.
+// Stable key for "same tool doing the same thing", collapsing repeated failures.
 export function toolKey(tool, input) {
   const cmd = typeof input === 'object' && input ? (input.command ?? input.filePath ?? input.path ?? '') : input;
   return `${String(tool || 'tool')}:${String(cmd == null ? '' : cmd).replace(/\s+/g, ' ').trim().slice(0, 120)}`;
 }
 
-// The output text of a failed tool, or '' when the call did not fail. Real CodeArts often reports a
-// shell failure as status 'completed' with a nonzero exit code, not status 'error'; a passing command
-// (exit 0, or no exit code at all) is never a failure, so output that merely quotes an error inside a
-// green test run is not classified.
+// Output text of a failed tool, or "". CodeArts often reports shell failure as status "completed" with
+// a nonzero exit code; a passing command (exit 0 or no code) is never a failure.
 export function toolFailureText(st) {
   if (!st || typeof st !== 'object') return '';
   if (st.status === 'error') return String(st.error || st.output || '').trim();
@@ -58,8 +45,7 @@ export function toolFailureText(st) {
   return '';
 }
 
-// Explicit first/second-person requests for a lead decision or permission. The strong phrases need
-// no question mark; the weak ones only count inside a real question.
+// Explicit first/second-person requests for the lead: strong ones need no question mark, weak ones need "?".
 const STRONG = [
   /\bshould I\b/i,
   /\bshall I\b/i,
@@ -76,7 +62,7 @@ const WEAK_Q = [
   /\bwhat (should|do) (I|you|we)\b/i,
 ];
 
-// Actionable environment failures: the worker cannot fix these alone.
+// Actionable environment failures the worker cannot fix alone.
 const ENV_RX = [
   /Unable to create/i,
   /index\.lock/i,
@@ -94,11 +80,10 @@ const ENV_RX = [
   /tool permission/i,
 ];
 
-// Transient transport or quota problems the supervisor already retries: never a blocker.
+// Transient transport/quota errors the supervisor already retries: never a blocker.
 const TRANSIENT_RX = [
   /\bECONNRESET\b|\bECONNREFUSED\b|\bETIMEDOUT\b|\bEAI_AGAIN\b|\bENOTFOUND\b/i,
   /fetch failed|socket hang ?up|Cannot connect/i,
-  // Git transport fatals: a transient clone/fetch/push network error (not an actionable env failure).
   /Connection reset/i,
   /Failed to connect|Could not resolve host/i,
   /\bnetwork\b/i,
@@ -107,9 +92,7 @@ const TRANSIENT_RX = [
   /\btimed? ?out\b/i,
 ];
 
-// Builder *assistant narration* is a report, not a failure: it only needs the lead when the worker says
-// it is stuck and cannot proceed alone. A status summary that merely names an error it already handled
-// ("fixed persistence: ENOENT is now distinguished from a read error") is not an incident.
+// Assistant narration is a report, not an incident; only stalled/cannot-proceed language blocks.
 const ACTIVE_RX = [
   /\b(can'?t|cannot|unable to) (proceed|continue|complete)\b/i,
   /\bnot able to (proceed|continue)\b/i,
@@ -118,11 +101,8 @@ const ACTIVE_RX = [
   /\bunable to (create|write|commit|push|install|access|clone|fetch|proceed)\b/i,
 ];
 
-// A *failed tool diagnostic* is real output, but a test run prints many lines that are not machine
-// failures: an expected application assertion ("the generated file is absent: ENOENT") or a passing
-// assertion description ("PASS handles Permission denied") are ordinary functional results. Keep the
-// genuine, actionable environment failures: a missing executable or module, a git permission,
-// authentication or certificate failure, a refused commit.
+// Failed tool diagnostic: keep genuine environment failures; ignore expected application errors and
+// passing assertion descriptions that merely quote an error word.
 const TOOL_ENV_RX = [
   /Error: spawn\b.*\bENOENT\b/i,
   /\bspawn\b[^\n]*\bENOENT\b/i,
@@ -145,18 +125,13 @@ const TOOL_ENV_RX = [
   /The requested URL returned error: 40[13]/i,
 ];
 
-// The lines of a test run that report a *passing* assertion: their description may quote an error
-// word, but nothing failed, so they are not diagnostics. ("ok 1 - name", "PASS name", "✓ name".)
+// Lines reporting a passing assertion ("ok 1 - name", "PASS name", check mark) are not diagnostics.
 const PASS_ASSERTION_RX = /^(?:ok|pass|passed)\b|^[✓√✔]/i;
 
-// The builder's own reply must reach the lead both when the worker says it is stuck (ACTIVE_RX) and when
-// it carries a genuine raw environment or commit failure (TOOL_ENV_RX). The failed tool event may never
-// reach the runner, but the refusal the reply names still must. A bare application-data ENOENT is not in
-// TOOL_ENV_RX, so a resolved-error summary stays quiet.
+// Assistant reply carries active blockage plus raw env/commit failures; bare application ENOENT stays quiet.
 const ASSISTANT_ENV_RX = [...ACTIVE_RX, ...TOOL_ENV_RX];
 
-// The env vocabulary depends on where the text came from: a tool's failed output, the builder's own
-// narration, or (untyped) the legacy classifier used directly on reply text.
+// Env vocabulary by source: tool output, assistant narration, or untyped legacy reply text.
 const envRxFor = (source) => (source === 'tool' ? TOOL_ENV_RX : source === 'assistant' ? ASSISTANT_ENV_RX : ENV_RX);
 
 const clip = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 160);
@@ -164,8 +139,7 @@ const clip = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice
 const isRhetorical = (line) => /^(why|how come|isn'?t|aren'?t|doesn'?t|don'?t|surely|obviously)\b/i.test(line);
 // Lines that are fenced code or quoted text are never read as a request or an error.
 const isQuoted = (line) => /^[>»|]/.test(line);
-// Inline `code` spans in prose are quoted too: a builder narrating an error it already fixed
-// ("I hit `Permission denied` and fixed it") must not raise an ENV blocker that survives the fix.
+// Inline code spans are quoted too: narrating an error already fixed must not raise a blocker.
 const stripInlineCode = (line) => line.replace(/`[^`]*`/g, ' ');
 
 function envLine(s, source) {
@@ -196,11 +170,8 @@ function decisionLine(s) {
   return '';
 }
 
-// classifySignal(text) or classifySignal({ text, agentRole, source }) -> { kind, text, why } | null.
-// `source` names where the text came from: 'assistant' (the builder's own reply, narration) or 'tool'
-// (a failed tool's output, diagnostics). It picks the env vocabulary and lets a passing assertion or a
-// resolved-error summary pass as an ordinary functional result. Without it the classifier is untyped
-// and keeps its legacy behaviour. A review session (agentRole 'review') never blocks the lead.
+// classifySignal(text) or { text, agentRole, source } -> { kind, text, why } | null. source is "assistant" or "tool".
+// Review sessions never block the lead; untyped input keeps legacy behaviour.
 export function classifySignal(input) {
   const o = typeof input === 'string' ? { text: input } : (input || {});
   if (o.agentRole === 'review' || o.review) return null;
@@ -213,21 +184,15 @@ export function classifySignal(input) {
   return null;
 }
 
-// Numbered brief steps that still have no explicit "step N:" commit. Positional fallback is deliberately
-// NOT used: an unrelated wip commit must never be read as completing a step.
+// Numbered brief steps with no explicit "step N:" commit; positional fallback is deliberately not used.
 export function uncommittedSteps(stepList = [], commitLog = []) {
   const done = new Set();
   for (const c of commitLog) { const m = String((c && c.subject) || '').match(/^step\s*(\d+)\s*:/i); if (m) done.add(Number(m[1])); }
   return stepList.filter((s) => !done.has(s.n)).map((s) => s.n);
 }
 
-// ---------- write-first nudge ----------
-// A builder that keeps exploring (reading, grepping, thinking) without changing a file is the most
-// common way a lane stalls: deep-reasoning models can read for 15 to 40 minutes, hit a context
-// compaction and start reading again. Making a first small change early, then letting the checks and
-// the reviewers steer the rest, is faster. The supervisor counts the builder's read-only tool calls
-// and the time since its last file change (or commit), and steers it to write once either limit is
-// reached. At most `max` nudges per quiet stretch; the no-commit blocker still reaches the lead after.
+// A builder exploring read-only for too long stalls the lane; steer it to make a first small change.
+// Counts read-only tool calls and time since last file change/commit; at most max nudges per quiet stretch.
 export const WRITE_TOOLS = new Set(['edit', 'write', 'patch', 'multiedit', 'apply_patch']);
 export const READ_TOOLS = new Set(['read', 'grep', 'glob', 'list', 'ls', 'codesearch', 'search']);
 export function writeFirstNudge({ now, since, reads, nudges, firstWriteS = 300, readStreak = 25, max = 3 } = {}) {

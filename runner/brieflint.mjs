@@ -1,18 +1,14 @@
-// Pure brief lint for `ca brief-check` and the start of `ca lane`: find, before a lane wastes a
-// long run, the problems a lead used to catch by hand. No fs, no child_process: the caller passes
-// listFiles() (tracked files, repo-relative with forward slashes) and readFile(rel).
-// Warnings: protected-dependent (a file the brief protects references a file the brief changes) and
-// missing-check-file (a CHECK line runs a relative script path that is not a file in the repo).
+// Pure brief lint for `ca brief-check` and `ca lane`: protected-dependent and missing-check-file warnings.
+// Caller passes listFiles() and readFile(rel); no fs or child_process here.
 const PROTECTED_RE = /\b(?:do not|don't|never)\s+(?:edit|touch|change|modify)\b/i;
 const NUM_STEP_RE = /^\s*\d+\.\s+/;
 const CHECK_RE = /^\s*(?:[-*]\s*)?CHECK:\s*(.+?)\s*$/i;
-// node/python/bash/sh followed by a relative script path (with an extension): the interesting CHECK.
+// Relative script path after node/python/bash/sh: the CHECK worth validating.
 const SCRIPT_RE = /\b(?:node|python|python3|bash|sh)\b\s+(?:"([^"]+\.[A-Za-z0-9]+)"|'([^']+\.[A-Za-z0-9]+)'|((?:\.?\/)?[^\s'"]+\.[A-Za-z0-9]+))/i;
 
 const isPathLike = (t) => /[\\/]/.test(t) || /\.[A-Za-z0-9]{1,8}$/.test(t);
 const norm = (p) => String(p).trim().replace(/^[`"']+|[`"']+$/g, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/[.,:;]+$/, ''); // a path ending a sentence keeps no period
 
-// Backticked spans plus bare path-like tokens (one or more separators, or a dotted name).
 function tokens(text) {
   const out = [];
   for (const m of String(text).matchAll(/`([^`\n]+)`/g)) { const t = norm(m[1]); if (t) out.push(t); }
@@ -21,9 +17,7 @@ function tokens(text) {
   return [...new Set(out)];
 }
 
-// Only the clauses a protecting phrase opens are protected: from "do not touch" (or "never edit"...) to
-// the end of its sentence. "Only touch a.mjs, b.mjs. Do not touch c.mjs" protects c.mjs, never the
-// allow-list before it. A path's own dots are not sentence ends: a sentence ends at ". " or the line end.
+// Only the clause a protecting phrase opens is protected; a sentence ends at ". " or line end, not a path dot.
 const PROTECTED_G = new RegExp(PROTECTED_RE.source, 'gi');
 export function protectedClauses(text) {
   const t = String(text); const out = [];
@@ -38,7 +32,6 @@ export function lintBrief({ repo, briefText, listFiles, readFile } = {}) {
   const lines = String(briefText || '').split(/\r?\n/);
   const warnings = [];
 
-  // Protected files: every tracked file under a path a "do not edit/touch/change/modify" line names.
   const protectedFiles = new Map();
   lines.forEach((text, i) => {
     if (!PROTECTED_RE.test(text)) return;
@@ -48,14 +41,12 @@ export function lintBrief({ repo, briefText, listFiles, readFile } = {}) {
     }
   });
 
-  // Changed files: path-like tokens on a numbered step line that are tracked files.
   const changed = new Set();
   lines.forEach((text) => {
     if (!NUM_STEP_RE.test(text)) return;
     for (const t of tokens(text)) if (files.has(t)) changed.add(t);
   });
 
-  // A protected file the brief does not change, but whose text names a changed file (path or name).
   for (const [f, meta] of protectedFiles) {
     if (changed.has(f)) continue;
     let body = ''; try { body = readFile ? String(readFile(f) ?? '') : ''; } catch { body = ''; }
@@ -67,7 +58,6 @@ export function lintBrief({ repo, briefText, listFiles, readFile } = {}) {
     if (references.length) warnings.push({ kind: 'protected-dependent', file: f, references, rule: meta.rule, line: meta.line });
   }
 
-  // A CHECK line that runs a relative script path the repo does not contain.
   lines.forEach((text, i) => {
     const m = text.match(CHECK_RE);
     if (!m) return;
@@ -75,7 +65,7 @@ export function lintBrief({ repo, briefText, listFiles, readFile } = {}) {
     const sm = cmd.match(SCRIPT_RE);
     if (!sm) return;
     const p = norm(sm[1] || sm[2] || sm[3] || '');
-    // Only a relative path is checked: skip a root-level or Windows-drive absolute path.
+    // Only a relative path is checked: skip root-level or Windows-drive absolute paths.
     if (!p || /^([\\/]|[A-Za-z]:[\\/])/.test(p) || files.has(p)) return;
     warnings.push({ kind: 'missing-check-file', file: p, line: i + 1 });
   });

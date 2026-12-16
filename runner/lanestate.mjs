@@ -1,8 +1,5 @@
-// The lane state machine: the declared phases, results and end causes of a lane, the one decision
-// for its final result and exit code, the one reader that turns a persisted state into a
-// structured end (the recorded { result, cause, detail } first, the legacy free-text rules after),
-// and the one atomic terminal writer. Pure logic: it starts nothing, and it never throws; a
-// corrupted or missing state fails closed (unknown cause, no rewrite, no crash of a live lane).
+// Lane state machine: declared phases/results/causes, final result decision, end reader, atomic terminal writer.
+// Pure and never throws; corrupted or missing state fails closed.
 import path from 'node:path';
 import { writeAtomic, alive as isAlive, dur } from './common.mjs';
 import { progressAge } from './watchdog.mjs';
@@ -11,31 +8,23 @@ export const PHASES = ['starting', 'build', 'gate', 'fix', 'review', 'backoff', 
 export const RESULTS = ['done', 'needs review', 'unverified', 'checks failing', 'paused', 'stopped', 'failed', 'killed'];
 export const CAUSES = ['ok', 'review', 'checks', 'infra', 'timeout', 'lead-stop', 'supervisor-died', 'repo-gone', 'auth', 'not-writable', 'runner-error', 'unknown'];
 
-// Every phase but 'finished' is live, and a working phase runs a model turn, so a kick is allowed
-// there (build, fix, review, restart).
+// Every phase but "finished" is live; a working phase may be kicked.
 export const LIVE_PHASES = PHASES.filter((p) => p !== 'finished');
 export const WORK_PHASES = ['build', 'fix', 'review', 'restart'];
 
-// Every phase but 'finished' is live, and a live phase may move to any other live phase: the loop
-// between build, gate, fix, review, backoff and restart is real (gates fail, reviews ask for
-// fixes, waits expire). 'starting' hands over to one of those five, never to 'fix': a fix round
-// follows a failed gate, it never opens a lane. Any live phase may finish. 'finished' is terminal,
-// and a phase or target outside the declaration is illegal; the caller records the anomaly and
-// carries on, it never throws.
+// A live phase may move to any other live phase; no phase returns to "starting"; "starting" never goes to "fix".
+// Any live phase may finish; illegal moves are recorded as anomalies, never thrown.
 const STARTING_TARGETS = ['build', 'gate', 'review', 'backoff', 'restart'];
 export function canTransition(from, to) {
   if (!PHASES.includes(from) || !PHASES.includes(to)) return false;
   if (from === 'finished') return false;
   if (to === 'finished') return true;
   if (from === 'starting') return STARTING_TARGETS.includes(to);
-  // A run begins at 'starting' exactly once (a resume starts a fresh run state): no live phase goes back.
+  // A run begins at "starting" exactly once: no live phase goes back.
   return to !== 'starting';
 }
 
-// The one decision for a lane's final result and exit code, the old inline ternary in lane.mjs
-// unchanged: a review verdict other than 'ready' ends the lane at 'needs review' unless reviews
-// are off, exit 0 is done, a forced result wins, and otherwise the reason says stopped, paused
-// (timeout) or failed. The cause says what ended the lane, for every reader after this.
+// Final result/exit code/cause decision; a review verdict other than "ready" means needs review unless reviews are off.
 export function decideEnd({ exitCode, forcedResult, reason, verdict, noReview } = {}) {
   const needsReview = !!verdict && verdict !== 'ready' && !noReview;
   const result = exitCode === 0 ? (needsReview ? 'needs review' : 'done')
@@ -55,10 +44,7 @@ export function decideEnd({ exitCode, forcedResult, reason, verdict, noReview } 
   return { result, exitCode: code, cause };
 }
 
-// The one reader: what ended this lane, as { result, cause, detail }. null while it still runs.
-// The recorded structured end wins when its cause is a real classification; an 'unknown' cause
-// means the decision could not classify (a gates failure say), so the legacy rules follow and
-// every free-text regex lives here, in one place. Never throws, never mutates.
+// End reader: the recorded structured end wins when its cause is classified; otherwise legacy text rules live here.
 export function endOf(s) {
   if (!s || !s.result) return null;
   const reason = String(s.reason || '');
@@ -80,17 +66,14 @@ export function endOf(s) {
     return { result: 'stopped', cause: 'unknown', detail: reason || activity };
   }
   if (res === 'failed') {
-    // 'auth' matches the reason exactly: a failure that merely mentions an author or a module
-    // called authsignal is not a credentials problem.
+    // "auth" matches the reason exactly (not a module named authsignal).
     if (s.exitCode === 3 || reason === 'auth') return { result: 'failed', cause: 'auth', detail: reason };
-    // ca wait synthesizes reason 'supervisor gone' for a DEAD lane: it ended because the supervisor
-    // died, not because the work failed, so every reader sees one cause instead of a reason regex.
+    // ca wait synthesizes reason "supervisor gone" for a dead lane.
     if (/supervisor (gone|died)/i.test(reason)) return { result: 'failed', cause: 'supervisor-died', detail: reason };
     if (/^repo not writable/.test(reason)) return { result: 'failed', cause: 'not-writable', detail: reason };
     if (/^runner error/.test(reason)) return { result: 'failed', cause: 'runner-error', detail: reason };
     if (/gates still failing/i.test(reason)) {
-      // A 'failed (gates still failing)' state was both a check that could not run and a check
-      // that really failed: the last failed gate tells them apart, as the old status code did.
+      // A "gates still failing" failure: the last failed gate tells an infra check from a real failure.
       const gates = Array.isArray(s.gates) ? s.gates : [];
       const isCheck = (g) => !!g && g.gate !== 'git clean';
       const isInfra = (g) => !!g && (g.code === 126 || g.code === 127 || g.kind === 'infra');
@@ -103,16 +86,13 @@ export function endOf(s) {
   return { result: res, cause: 'unknown', detail: reason || activity };
 }
 
-// ---------- stage 2: the one classifier ----------
-// The result a state really ended with: a lane written before 'paused' existed recorded a timeout as
-// failed (timeout). This is the only place the legacy pause rule lives.
+// Legacy timeout-as-failed states read as "paused"; the only place the legacy pause rule lives.
 export function resultOf(s) {
   if (!s || !s.result) return s && s.result;
   return s.result === 'failed' && s.reason === 'timeout' ? 'paused' : s.result;
 }
 
-// The one health of a live lane as { kind, text }: kind is running, tool, quiet, thinking, stalled,
-// dead or ended; text is exactly the string the dashboard and the CLI have always shown.
+// Health of a live lane: kind is running, tool, quiet, thinking, stalled, dead or ended; text is the shown string.
 export function healthOf(s, { alive: live, now: t } = {}) {
   const st = s || {};
   if (st.result) return { kind: 'ended', text: resultOf(st) };
@@ -133,7 +113,7 @@ export function healthOf(s, { alive: live, now: t } = {}) {
   return { kind: 'running', text: 'running' };
 }
 
-// The one place that turns an old health string back into a kind, for callers that only pass text.
+// Turn an old health string back into a kind.
 export function healthKind(text) {
   const h = String(text == null ? '' : text);
   if (RESULTS.includes(h)) return 'ended';
@@ -145,21 +125,18 @@ export function healthKind(text) {
   return 'running';
 }
 
-// The glance glyphs (status contract part 1): the one marker a person reads at a glance.
 export const GLYPHS = { working: '\u25CF', 'needs-you': '!', failed: '\u2715', done: '\u2713', idle: '\u2013' };
 
-// The live labels that need the lead now, the same lanes the Needs you bucket holds.
+// Live labels that need the lead now, matching the Needs you bucket.
 const NEEDS_YOU = new Set(['Asked lead', 'No progress', 'Stalled', 'Not acting']);
 
-// Add the three contract fields to a lane status: attention (the human must act), steps (live |
-// complete | partial | hide) and glyph (one glance glyph). A lane the lead handled, and every ended
-// lane of a closed plan, is never attention: nothing is left for the human.
+// Add status contract fields: attention, steps (live|complete|partial|hide), glyph; handled/closed lanes are not attention.
 export function withStatusFields(o, { res, handled, closed, progress } = {}) {
   const attention = !(handled || (closed && res)) && (o.key === 'failed' || o.key === 'checks failing'
     || o.key === 'unverified' || o.key === 'needs review' || o.key === 'paused' || (o.key === 'running' && NEEDS_YOU.has(o.label)));
   const merged = o.key === 'handled' && o.tone === 'done';
   const stoppedHandled = !!handled && res === 'stopped';
-  // Truthful steps: driven by the actual step evidence, never by the result alone.
+  // Truthful steps: driven by actual step evidence, never the result alone.
   const steps = o.key === 'running' || o.key === 'planned' ? 'live'
     : progress && progress.total ? (progress.done >= progress.total ? 'complete' : 'partial') : 'hide';
   let glyph;
@@ -171,7 +148,7 @@ export function withStatusFields(o, { res, handled, closed, progress } = {}) {
   return { ...o, attention, steps, glyph };
 }
 
-// The status half of classify: the old laneOutcome, reading the health kind, never a regex on text.
+// Status half of classify, reading the health kind, never a text regex.
 function statusOf({ s, res, cause, end, hk, ht, handled, note, closed, progress }) {
   let o;
   if (handled && res) {
@@ -212,7 +189,7 @@ function statusOf({ s, res, cause, end, hk, ht, handled, note, closed, progress 
   return withStatusFields(o, { res, handled, closed, progress });
 }
 
-// The bucket half of classify: the old laneBucket, reading the health kind and the computed status.
+// Bucket half of classify.
 function bucketOf({ s, live, hk, ht, res, cause, status, NOW }) {
   const idleMin = () => Math.max(1, Math.round((NOW - (s.lastEventAt || s.startedAt || NOW)) / 60000));
   if (res === 'done') return { bucket: 'done', reason: 'done' };
@@ -228,7 +205,7 @@ function bucketOf({ s, live, hk, ht, res, cause, status, NOW }) {
     return { bucket: 'attention', reason: `failed: ${s.reason || 'see the summary'}` };
   }
   if (!live) return { bucket: 'attention', reason: 'supervisor died' };
-  // A worker that raised a question or went silent without a commit needs the lead now, not when it ends.
+  // A worker question or silent blocker needs the lead now.
   if (s.blocker && s.blocker.text) return { bucket: 'attention', reason: s.blocker.kind === 'question' ? `asked the lead: ${s.blocker.text}` : String(s.blocker.text) };
   if (hk === 'stalled') return { bucket: 'attention', reason: `stalled: no model activity ${idleMin()}m` };
   if (hk === 'thinking') return { bucket: 'attention', reason: ht };
@@ -236,7 +213,7 @@ function bucketOf({ s, live, hk, ht, res, cause, status, NOW }) {
   return { bucket: 'running', reason: String(s.activity || ht || 'running') };
 }
 
-// The actions half of classify: the old laneActions, reading the health kind and the end cause.
+// Actions half of classify.
 function actionsOf({ s, live, hk, res, cause, status, canResume, handled }) {
   const acts = []; let suggest = ''; let why = '';
   if (!s.result && live) {
@@ -251,7 +228,7 @@ function actionsOf({ s, live, hk, res, cause, status, canResume, handled }) {
       suggest = 'skip-wait';
       why = 'the lane waits out a backoff after an interruption; skip it and resume now';
     }
-    // A blocked lane is waiting on the lead: a steer answers the question or unsticks the silent run.
+    // A blocked lane is waiting on the lead: steer answers it or unsticks the silent run.
     if (s.blocker && s.blocker.text) {
       suggest = 'steer';
       why = s.blocker.kind === 'question' ? `the worker asked the lead a question: ${s.blocker.text}; answer it with a steer` : `${s.blocker.text}; the lead has not seen this yet: steer the lane or ack the blocker`;
@@ -271,11 +248,8 @@ function actionsOf({ s, live, hk, res, cause, status, canResume, handled }) {
   return { actions: acts, suggest, why };
 }
 
-// The one classifier for a lane: health kind, status, bucket and actions in one pass, the single
-// source every older helper projects from. Pure: no file reads, no git, no clock past the caller's
-// `now`. `alive` is the caller's liveness (derived from s.pid when omitted); `health` is an old
-// health string (turned back into a kind); `handled` and `closed` carry the ack and closed-plan
-// overlays of the old bucketFor. The end comes from endOf, never a regex on the health text.
+// The one classifier: health kind, status, bucket and actions in one pass; pure, clock only from caller.
+// alive defaults from s.pid; health string is converted back to a kind; end comes from endOf.
 export function classify({ s, alive, health, handled, note, closed, progress, canResume, now } = {}) {
   const st = s || {};
   const live = alive === undefined ? isAlive(st.pid) : !!alive;
@@ -287,8 +261,7 @@ export function classify({ s, alive, health, handled, note, closed, progress, ca
   const res = end ? end.result : null;
   const cause = end ? end.cause : null;
   const status = statusOf({ s: st, res, cause, end, hk: h.kind, ht: h.text, handled: !!handled, note: note || '', closed: !!closed, progress });
-  // The bucket is decided from the plain status, never the handled/closed overlay: a handled lane still
-  // reports "(was <the real reason>)" (e.g. "checks failing: npm test (exit 1)"), exactly as bucketFor did.
+  // Bucket is decided from the plain status, before the handled/closed overlay.
   const rawStatus = handled && st.result ? statusOf({ s: st, res, cause, end, hk: h.kind, ht: h.text, progress }) : status;
   const b = bucketOf({ s: st, live, hk: h.kind, ht: h.text, res, cause, status: rawStatus, NOW });
   let bucket = b.bucket; let bucketReason = b.reason;
@@ -304,9 +277,7 @@ export function classify({ s, alive, health, handled, note, closed, progress, ca
     health: { kind: h.kind, text: h.text }, end: end || null };
 }
 
-// Close a live state in place: record the structured end, the exit code, the reason, the finished
-// phase and the timestamps. A missing state, a finished state (a terminal state is written once),
-// a corrupt end or an undeclared result changes nothing. Returns the state.
+// Close a live state in place: structured end, exit code, reason, finished phase and timestamps. Terminal states are written once.
 export function finishState(s, end = {}) {
   if (!s || typeof s !== 'object' || s.result || !end || !RESULTS.includes(end.result)) return s;
   const at = Date.now();
@@ -323,9 +294,7 @@ export function finishState(s, end = {}) {
   return s;
 }
 
-// The one atomic terminal writer: finish a live lane's state and persist it with one atomic
-// write, so a reader never sees half a terminal state. A finished lane, a missing dir or an
-// unusable end changes nothing on disk and returns false.
+// Atomic terminal writer: finish and persist state.json once; returns false if nothing changed.
 export function finishLaneFile(dir, s, end = {}) {
   if (!dir || !s || typeof s !== 'object' || s.result || !end || !RESULTS.includes(end.result)) return false;
   finishState(s, end);
