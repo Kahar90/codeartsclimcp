@@ -11,7 +11,8 @@ are stored in the ignored `bench/results.jsonl`; logs stay outside the source re
 
 Repeat with the candidate runner and a different label. Keep the fixture, run count, models,
 review settings and machine the same. Compare passing-run medians and report failures as well as
-time. Do not present a deterministic check-execution speedup as an end-to-end model speedup.
+time. `node tools/bench.mjs --report` prints, for every label, the pass count, the median time and the
+tokens spent per passing run (all runs' tokens divided by the passes, so failed runs count as cost). Do not present a deterministic check-execution speedup as an end-to-end model speedup.
 Provider queueing, retries and token limits can affect model benchmarks; retain the phase timings
 and avoid making a universal guarantee from a small sample.
 
