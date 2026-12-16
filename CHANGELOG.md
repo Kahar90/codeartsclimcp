@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.14.0 (2026-12-17)
+
+- A brief with a `CHECK` line now runs `COMMIT: runner` and `HANDTEST: batch` by default: the runner commits
+  each step once its `CHECK` lines pass, and the builder hand-tests once, in one throwaway script, after every
+  `CHECK` passes. `COMMIT: worker` and `HANDTEST: on` opt out; `HANDTEST: off` stays. A brief with no `CHECK`
+  line runs as before (`COMMIT: worker`, `HANDTEST: on`). Bench route B runs a brief as written, so it now runs
+  these modes. Step 4d measured `COMMIT: runner` on M: each step prompt's first turn cost 2.7k to 3.4k fresh
+  tokens and it removed base's 4 commit turns (5.6k).
+- The runner commits a step with the subject the step asks for (`commit as "step 1: add usage report"`,
+  `commit with the message "..."` or `git commit -m "..."`), adding the `step N:` prefix when it is missing.
+  Once the runner has committed, the review prompts say it chose the subjects and not to judge commit messages.
+  Without this, a candidate S lane failed its review twice over a commit message the builder could not amend.
+- The final review quotes every changed file in full with line numbers after the prepared context, and a
+  fix-round review quotes the files the fix changed. In step 4f's replay on nine fixed cases this caught 7 of 11
+  probe-confirmed bugs (today's prompt: 8 of 12) at 169 s against 227 s mean review wall time and 50.5k against
+  55.7k fresh tokens. The one-turn prompt (4 of 12) and lower reasoning effort (0 to 3 of 12) lost catches and are
+  not used. The quote is capped at 40,000 characters (4f's quotes were 10.8k to 13.2k); above it the largest files
+  are quoted as their diff, and the prompt says so.
+- A lane's bash call that names no timeout is stopped after 30 s
+  (`OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS=30000`; a value in your env wins), and the check help tells the
+  builder to pass a timeout of 600000 to the check helper and to test, install and build commands. In the
+  CodeArts sandbox a Git Bash child can stall: 14 of 373 no-timeout lane calls hung to the 120 s default and none
+  of 134 with a timeout, 1682 s lost over 32 bench runs, while legitimate no-timeout calls took at most 10.2 s.
+- `CA_BUILD_EFFORT=<level>` (unset by default) sends that reasoning effort with the build model's calls only,
+  through the alias `maas/<model>-effort-<level>`. DeepSeek V4.1 Flash honours only `none`; GLM 5.3 takes
+  `low`, `high` or `max`.
+- `ca doctor` checks the step-review model only when step reviews are on, and neither `ca doctor` nor lane
+  start checks the review model with `NO_REVIEW=1`.
+- `tools/bench.mjs --meter` counts every model call each run's lanes make, through a local proxy in front of
+  MaaS, as `row.metered` next to `row.fresh`; `tools/bench-report.mjs` prints it after `freshTotal` and the
+  adopt rule still reads `fresh`. On one S lane each way, this release's metered tokens equalled fresh (95,496 in
+  20 calls for 20 turns), while 0.12.0 made 5 calls more than its 16 turns, 25,077 fresh tokens (35%) that its
+  `fresh` leaves out. A new test file under `checks/` is in scope on every route that copies the acceptance
+  file, not only route C.
+
+
 ## 0.13.0 (2026-12-17)
 
 - Every lane's private CodeArts server keeps the request prefix cacheable: it starts with
