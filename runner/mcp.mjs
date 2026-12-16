@@ -197,7 +197,7 @@ const TOOLS = [
   },
   {
     name: 'ca_workspace',
-    description: 'Prepare a parallel lane workspace as a LOCAL CLONE at ../<repo-name>-wt-<task> on a new branch lane/<task> (ca workspace), or merge that branch back with land: true (ca workspace --land, which refuses a dirty main tree and removes the clone). Use a clone, never git worktree add: a worktree keeps its git dir in the main repo, outside the lane folder, so the CodeArts sandbox refuses every commit ("Permission denied"). Start the lane in the printed workspace folder.',
+    description: 'Make a parallel lane workspace: a local clone at ../<repo-name>-wt-<task> on branch lane/<task>; start the lane in that folder. land: true merges the branch back (--no-ff, refuses a dirty main tree) and removes the clone. Never use git worktree add for a lane: the CodeArts sandbox refuses its commits.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -238,7 +238,7 @@ const TOOLS = [
   },
   {
     name: 'ca_wait',
-    description: 'Block until every given lane has a result or timeout_s passes (default 45, max 55: MCP clients such as Codex and opencode cancel a tool call after about 60 s, so it always answers in time; a lane takes minutes, so expect to call it several times). With any: true it returns as soon as one lane has a result (the finished lanes in lanes, the rest in running), so an early failure is seen at once when lanes run in parallel. With steps: true it also returns (exit 10) as soon as a lane commits a new step, so you can look at it and steer early instead of waiting for the lane to end. Returns the per-lane results plus exit (worst lane: 0 done, 1 failed, stopped or checks failing, 3 keys missing or rejected (run ca auth), 4 needs review or unverified (a check could not run), 5 paused (ca_resume continues it), 10 a step was committed, 11 a lane is blocked (a worker question or no progress; ca_steer answers it and clears the blocker, ca_ack dismisses it), 124 still running) and a next field that says what to do. timedOut true (exit 124) means still running: the lanes field carries current status rows, decide and call it again. Use this instead of polling ca_status.',
+    description: 'Block until every given lane has a result or timeout_s passes (default 45, max 55, so MCP clients never cancel the call; expect several calls per lane). any: true returns when one lane finishes. steps: true also returns (exit 10) on each new step commit. exit: 0 done, 1 failed or checks failing, 3 keys missing (ca auth), 4 needs review or unverified, 5 paused (ca_resume continues it), 10 step committed, 11 blocked (answer with ca_steer or dismiss with ca_ack), 124 still running (call again). Each lane carries a next hint. Use this instead of polling ca_status. A shell harness can wait longer with one background `ca wait <lanes> --any --timeout 3000` instead; on exit 124 start it again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -301,7 +301,7 @@ const TOOLS = [
   },
   {
     name: 'ca_ack',
-    description: 'Acknowledge a finished lane after you dealt with it (merged it yourself, took it over, or decided to drop it): a failed, paused or needs-review lane moves from "needs you" to ended with your note, so the human\'s Control room only lists what still needs them. A later run of the lane makes it count again. On a running lane it clears an open blocker (a worker question or a no-progress note) and the lane keeps running. Pass stale:true to clean up drift in one call: every finished Needs-you lane older than older_than_h (default 48) is marked handled; running, stalled and DEAD lanes are never touched.',
+    description: 'Mark a finished lane handled after you merged, took over or dropped it: it leaves the human\'s Needs you list with your note (a later run brings it back). On a running lane it clears an open blocker. stale: true marks every finished Needs-you lane older than older_than_h (default 48) handled; running, stalled and DEAD lanes are never touched.',
     inputSchema: { type: 'object', properties: { lane: { type: 'string', description: 'lane id or task name; the lane must be finished' }, note: { type: 'string', description: 'short reason, for example "merged by the lead"' }, stale: { type: 'boolean', description: 'mark every finished Needs-you lane older than older_than_h handled, without naming one' }, older_than_h: { type: 'number', description: 'age in hours for the stale form (default 48)' } } },
     ok: [0],
     timeout: 60000,
@@ -423,7 +423,7 @@ const TOOLS = [
   },
   {
     name: 'ca_update_check',
-    description: 'Check whether a newer codearts-lanes release exists (ca update --check --json) and return current, latest, available, what is new in each newer version and the install command. Read-only: it never installs anything.',
+    description: 'Whether a newer codearts-lanes release exists (ca update --check --json): current, latest, available, what is new per version and the install command. Read-only, installs nothing.',
     inputSchema: { type: 'object', properties: {}, required: [] },
     ok: [0],
     timeout: 30000,
@@ -431,7 +431,7 @@ const TOOLS = [
   },
   {
     name: 'ca_update',
-    description: 'Reinstall codearts-lanes to the latest version (ca update --json) and refresh the recorded harness setup. Use it when the user asks to update; afterwards the agent and any open dashboard must be restarted so they load the new version.',
+    description: 'Reinstall the latest codearts-lanes (ca update --json) and refresh the recorded harness setup. Only when the user asks; then restart the agent and any open dashboard to load it.',
     inputSchema: { type: 'object', properties: {}, required: [] },
     ok: [0],
     timeout: 600000,
@@ -567,12 +567,18 @@ async function cliResult(tool, cliArgs) {
 // MCP annotations per tool: read-only tools are safe to auto-approve; the tools that end or delete
 // work (ca_stop, ca_plan_close, ca_rm, ca_plan_rm) are destructive; every other tool changes state
 // without destroying it.
+// The lead's model reads every listed tool schema on every turn, so tools/list shows only the tools a
+// lead uses while building. MCP clients only call tools that tools/list returned, so housekeeping
+// (list, clean up, remove) is CLI-only by default; CA_MCP_TOOLS=full lists it again. ca_update_check
+// and ca_update stay listed while docs/workflow.md tells the lead to call them.
+const ADMIN_TOOLS = new Set(['ca_plan_list', 'ca_gc', 'ca_rm', 'ca_plan_rm']);
+const listedTools = () => (process.env.CA_MCP_TOOLS === 'full' ? TOOLS : TOOLS.filter((t) => !ADMIN_TOOLS.has(t.name)));
 const READ_ONLY_TOOLS = new Set(['ca_doctor', 'ca_brief_check', 'ca_status', 'ca_wait', 'ca_summary', 'ca_tail', 'ca_plan_list', 'ca_update_check']);
 const DESTRUCTIVE_TOOLS = new Set(['ca_stop', 'ca_plan_close', 'ca_rm', 'ca_plan_rm']);
 const annotationsFor = (name) => (READ_ONLY_TOOLS.has(name)
   ? { readOnlyHint: true }
   : { readOnlyHint: false, destructiveHint: DESTRUCTIVE_TOOLS.has(name) });
-methods['tools/list'] = () => ({ tools: TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: annotationsFor(t.name) })) });
+methods['tools/list'] = () => ({ tools: listedTools().map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: annotationsFor(t.name) })) });
 methods['tools/call'] = async (params) => {
   const tool = TOOLS.find((t) => t.name === params.name);
   if (!tool) throw new RpcError(-32602, `Unknown tool: ${params.name}`);

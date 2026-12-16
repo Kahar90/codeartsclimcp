@@ -117,7 +117,7 @@ try {
   check('HTTP plan remove 404 on an unknown id', rp404.status === 404, `status ${rp404.status}`);
 
   // ---- 6. MCP tools/list exposes ca_rm and ca_plan_rm as destructive ----
-  const mcp = spawn(process.execPath, [CA, 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] }); spawned.push(mcp); guard({ children: [mcp] });
+  const mcp = spawn(process.execPath, [CA, 'mcp'], { env: { ...env, CA_MCP_TOOLS: 'full' }, stdio: ['pipe', 'pipe', 'pipe'] }); spawned.push(mcp); guard({ children: [mcp] });
   let buf = ''; const waiters = new Map();
   mcp.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; let m; try { m = JSON.parse(line); } catch { continue; } if (m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });
   let nid = 0;
