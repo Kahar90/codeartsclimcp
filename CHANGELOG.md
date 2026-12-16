@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.13.0 (2026-12-17)
+
+- Every lane's private CodeArts server keeps the request prefix cacheable: it starts with
+  `ENABLE_TOOL_LAZY_LOADING=false` and `OPENCODE_MEMORY_DIR=<lane dir>/memory` (memory off through
+  `status.json`), so a new user message only appends to the request instead of rewriting earlier parts of it.
+  The config also sets `agent.title.disable`, so no title is generated. On a real M lane through a logging proxy,
+  the builder's call after the review-fix message read 38.8k tokens from cache against a 38.9k-token shared
+  prefix, and no title or memory-extraction call was made. The user's own memory and `~/.codeartsdoer` are not
+  touched.
+- Step reviews are off by default. Turn them on with a brief line `STEP_REVIEW: on` or env `STEP_REVIEW=1`; a
+  brief line `STEP_REVIEW: off` still wins. On bench lanes they gave 1 useful verdict in 9 and cost 43% of the
+  fresh tokens. The final review covers every commit.
+- The final review prompt says the runner verified the work tree clean at HEAD `<sha>`, names which of the
+  commit log, diff stat and full diff it includes, and tells the reviewer not to run those git commands. The
+  shell timeout stays as it is: CodeArts sets it for the whole server, not per agent.
+- A final review without a `VERDICT:` line is asked once, in the same session, for only that line, before the
+  lane ends "needs review".
+- A content-filter refusal from the reviewer ("The current content involves sensitive information. Please try a
+  new topic.") gets one fresh review session with the same model and prompt. A second refusal ends the lane
+  "needs review" and the end reason quotes the refusal.
+- `tools/bench.mjs --variant <name>` records a variant in each row (the route letter by default), and
+  `tools/bench-report.mjs --compare <candidate>,<baseline>` compares two variants with the same thresholds and
+  decision text. Without `--compare` the report is unchanged (route C against B). Bench's fresh tokens count
+  only the calls a lane records (builder and review sessions); title and memory-extraction calls are not in
+  them.
+
 ## 0.12.0 (2026-12-17)
 
 - New opt-in brief line `COMMIT: runner`: the builder never commits. When a builder turn ends with a dirty tree,
