@@ -973,7 +973,7 @@ function demoDoctor() {
 async function demoApi(path, opts) {
   if (demoFailAt) throw new Error('demo: forced runner failure'); // check hook: window.__lanes.fail(true)
   const u = new URL(path, 'http://x');
-  if (u.pathname === '/api/plans') return demoPlans();
+  if (u.pathname === '/api/snapshot') return { plans: demoPlans(), lanes: demoLanes() };
   const pm = u.pathname.match(/^\/api\/plans\/([^/]+)\/remove$/);
   if (pm && opts && opts.method === 'POST') {
     const id = decodeURIComponent(pm[1]);
@@ -981,7 +981,6 @@ async function demoApi(path, opts) {
     demoControls.push({ action: 'remove', planId: id });
     return { ok: true, id, lanes: D_PLAN_LANES[id] || [], killed: [] };
   }
-  if (u.pathname === '/api/lanes') return demoLanes();
   if (u.pathname === '/api/overview') return demoOverview();
   if (u.pathname === '/api/doctor') return demoDoctor();
   const m = u.pathname.match(/^\/api\/lane\/([^/]+)\/(log|detail|steer|stop|attach|kick|resume|ack|remove)$/);
@@ -1976,7 +1975,7 @@ function diffGlanceNotify() {
 function go(h) { location.hash = h; }
 function parseRoute() { const [k, ...r] = location.hash.slice(1).replace(/^\//, '').split('/'); return { kind: k, id: decodeURIComponent(r.join('/')) }; }
 async function refresh(full) {
-  try { [plans, lanes] = await Promise.all([api('/api/plans'), api('/api/lanes')]); }
+  try { ({ plans, lanes } = await (DEMO ? demoApi('/api/snapshot') : CAUI.snapshot(full))); }
   catch { $('counts').textContent = 'dashboard server not reachable'; markStale(); return; }
   markFresh();
   $('counts').textContent = `${plans.length} plan${plans.length === 1 ? '' : 's'} · ${lanes.length} lane${lanes.length === 1 ? '' : 's'}`;

@@ -1251,7 +1251,7 @@ async function deletePlan(id) {
   closePlanMenu();
   render();
   toast(`Deleted plan ${title}`);
-  tick();
+  tick(true);
 }
 async function deleteLane(id) {
   const l = model && model.lanes.find((x) => x.id === id);
@@ -1268,7 +1268,7 @@ async function deleteLane(id) {
   if (winFor === id) closeWin(false);
   render();
   toast(`Deleted lane ${task}`);
-  tick();
+  tick(true);
 }
 
 // Hover cards for the token chip and the plan badge.
@@ -1531,12 +1531,12 @@ function render() {
   renderGlance();
 }
 
-async function tick() {
+async function tick(force = false) {
   if (mode !== "demo") {
     try {
-      const [pr, lr] = await Promise.all([fetch("/api/plans"), fetch("/api/lanes")]);
-      plansArr = await pr.json();
-      lanesArr = await lr.json();
+      const snap = await CAUI.snapshot(force);
+      plansArr = snap.plans;
+      lanesArr = snap.lanes;
       // A plan that appears while the page is open is new work: show it, even over a hand-picked view.
       const ids = plansArr.map((p) => p.id);
       const fresh = knownPlans ? ids.filter((id) => !knownPlans.has(id)) : [];
@@ -2142,7 +2142,7 @@ async function runControl(id, action, extra) {
   try { r = await sendControl(id, action, extra); } finally { ctlInFlight = false; }
   if (r && r.ok) toast(r.message || "done", false);
   else toast((r && r.error) || "control failed", true);
-  tick();
+  tick(true);
 }
 function onControl(action) {
   if (!winFor || winFor === "lead" || ctlInFlight) return;

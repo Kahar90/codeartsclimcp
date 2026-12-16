@@ -94,6 +94,26 @@ try {
   check('/api/overview counts the buckets', ov && ov.counts && ov.counts.attention === 2 && ov.counts.running === 1 && ov.counts.done === 2 && ov.counts.ended === 1, JSON.stringify(ov && ov.counts));
   check('/api/overview lanes carry bucketWhy and project', Array.isArray(ov?.lanes) && ov.lanes.length === 6 && ov.lanes.every((x) => x.bucket && typeof x.bucketWhy === 'string' && x.project && x.project.key), JSON.stringify((ov?.lanes || []).map((x) => [x.task, x.bucket])));
 
+  const snapRes = await fetch(url + '/api/snapshot');
+  const snap = await snapRes.json();
+  const plansNow = await (await fetch(url + '/api/plans')).json();
+  const lanesNow = await (await fetch(url + '/api/lanes')).json();
+  const sameShape = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x.id === b[i].id && Object.keys(x).sort().join(',') === Object.keys(b[i]).sort().join(','));
+  check('/api/snapshot returns plans and lanes arrays', snapRes.status === 200 && Array.isArray(snap?.plans) && Array.isArray(snap?.lanes), JSON.stringify({ plans: snap?.plans?.length, lanes: snap?.lanes?.length }));
+  check('/api/snapshot plans match /api/plans sorting and fields', sameShape(snap?.plans, plansNow), JSON.stringify((snap?.plans || []).map((p) => p.id)));
+  check('/api/snapshot lanes match /api/lanes sorting and fields', sameShape(snap?.lanes, lanesNow), JSON.stringify((snap?.lanes || []).map((l) => l.id)));
+  const st2 = JSON.parse(fs.readFileSync(stateFile('fin2'), 'utf8'));
+  st2.reason = 'snapshot fresh'; fs.writeFileSync(stateFile('fin2'), JSON.stringify(st2));
+  const planNow = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  planNow.title = 'snapshot fresh plan'; fs.writeFileSync(planFile, JSON.stringify(planNow));
+  const future = new Date(Date.now() + 2000);
+  fs.utimesSync(stateFile('fin2'), future, future);
+  fs.utimesSync(planFile, future, future);
+  const snap2 = await (await fetch(url + '/api/snapshot')).json();
+  const freshLane = (snap2?.lanes || []).find((x) => x.task === 'fin2') || {};
+  const freshPlan = (snap2?.plans || []).find((p) => p.id === 'demo-repo') || {};
+  check('/api/snapshot reads fresh state and plan data on the next call', freshLane.reason === 'snapshot fresh' && freshPlan.title === 'snapshot fresh plan', JSON.stringify([freshLane.reason, freshPlan.title]));
+
   const wl = await lane('failed');
   check('a worker lane with provider-zero usage is source:none, not 0', wl.tokensByModel?.['maas/glm-5.3']?.source === 'none' && wl.tokensByModel['maas/glm-5.3'].total === 0, JSON.stringify(wl.tokensByModel));
   const pls = await (await fetch(url + '/api/plans')).json();
