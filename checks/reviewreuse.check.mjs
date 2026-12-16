@@ -93,7 +93,11 @@ const fixPrompt = reviews[1]?.text || '';
 check('fix round uses the dedicated fix-only review prompt', /focused re-review of a fix/i.test(fixPrompt), fixPrompt.slice(0, 160));
 check('fix prompt keeps every prior finding and names the fix range', /Previous review findings:/.test(fixPrompt) && /page1\.html:1/.test(fixPrompt) && /[0-9a-f]{7,}\.\.HEAD/.test(fixPrompt), fixPrompt.slice(0, 240));
 check('fix prompt asks for a regression assessment and keeps the read-only rule and VERDICT line', /regression/i.test(fixPrompt) && /read-only/i.test(fixPrompt) && /"VERDICT: ready" or "VERDICT: needs fixes"/.test(fixPrompt), fixPrompt.slice(0, 240));
-check('fix prompt drops the full-review context block (no conflicting instructions)', fixPrompt.length > 0 && !/Prepared context from the runner/.test(fixPrompt) && fixPrompt.length < (reviews[0]?.text || '').length, `${fixPrompt.length} vs ${reviews[0]?.text?.length}`);
+check('fix prompt drops the full-review context block (no conflicting instructions)', fixPrompt.length > 0 && !/Prepared context from the runner/.test(fixPrompt) && !/Task brief \(tasks\//.test(fixPrompt) && fixPrompt.length < (reviews[0]?.text || '').length, `${fixPrompt.length} vs ${reviews[0]?.text?.length}`);
+// Like the final review (7d2b227), the fix round gets the range's git reads pasted with what the runner
+// verified, and is never told to run git log or git diff itself.
+check('fix prompt pastes the fix range\'s commits and diff and says the tree is verified clean', /The fix range from the runner/.test(fixPrompt) && /verified the work tree is clean at HEAD [0-9a-f]{40}/.test(fixPrompt) && /Commits \([0-9a-f]{7,}\.\.HEAD\)/.test(fixPrompt) && /Diff \([0-9a-f]{7,}\.\.HEAD\)/.test(fixPrompt), fixPrompt.slice(-600));
+check('fix prompt says not to rerun the git reads it pasted, and never asks to run git log or git diff', /do not run git status, git log, git diff yourself/.test(fixPrompt) && !/Run `git log/.test(fixPrompt), fixPrompt.slice(0, 900));
 
 // G: a custom tasks/<task>.review.md is still honored on the fix round.
 const gRev = gLane.prompts.filter((p) => p.agent === 'plan');

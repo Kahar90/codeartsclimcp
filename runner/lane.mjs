@@ -1519,7 +1519,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // spec and whatever source it needs. What the runner verified and included it names, and tells the
   // reviewer not to rerun those git commands: in the sandbox a reviewer's `git status` has hit the 120 s
   // shell timeout twice on one bench run.
-  const reviewContext = (from) => {
+  // A fix round (fixRange) gets only the git part for its range: its reviewer already has the brief.
+  const reviewContext = (from, { fixRange = false } = {}) => {
     const MAX_BRIEF = 8000, MAX_LOG = 6000, MAX_STAT = 6000, MAX_DIFF = 16000;
     // Bounded git read: a non-zero exit or an output over maxBuffer returns ok:false so the caller can
     // fall back to a pointer instead of presenting an empty stdout as a successful, empty result.
@@ -1539,7 +1540,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       if (!t) return `${label}:\n\`\`\`\n${empty}\n\`\`\``;
       return `${label}:\n\`\`\`\n${t.length > max ? t.slice(0, max) + `\n[truncated at ${max} chars: read the rest with ${hint}]` : t}\n\`\`\``;
     };
-    const parts = [`Task brief (tasks/${task}.md):\n\`\`\`\n${briefText}\n\`\`\``];
+    const parts = fixRange ? [] : [`Task brief (tasks/${task}.md):\n\`\`\`\n${briefText}\n\`\`\``];
     const logC = capture(['log', '--oneline', `${from}..HEAD`], MAX_LOG + 4096);
     const statC = capture(['diff', '--stat', from, 'HEAD'], MAX_STAT + 4096);
     parts.push(box(`Commits (${from}..HEAD)`, logC, MAX_LOG, '(none)', `git log --oneline ${from}..HEAD`));
@@ -1563,6 +1564,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (whole(logC, MAX_LOG)) skip.push('git log');
     if (diffWhole && whole(statC, MAX_STAT)) skip.push('git diff');
     const verified = done.length ? `The runner ${done.join(' and ')}${skip.length ? `: do not run ${skip.join(', ')} yourself` : ''}.\n\n` : '';
+    if (fixRange) return `\n\nThe fix range from the runner (still open the changed source you need):\n\n${verified}${parts.join('\n\n')}`;
     return `\n\nPrepared context from the runner (a starting point; still open the source you need and judge every requirement yourself):\n\n${verified}${parts.join('\n\n')}`;
   };
   // One builder for the final review prompt, so the normal and the speculative review send the exact
@@ -1574,12 +1576,15 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     // A fix round gets its own dedicated fix-only prompt (every prior finding, the full fix range, a
     // regression assessment, the read-only rule and the same VERDICT line) instead of the full-review
     // template plus a replay of the whole review context, which only competes with the fix instructions.
+    // It does get the fix range's git reads and what the runner verified, without the brief, so it is not
+    // told to rerun git log or git diff in the sandbox (the final review's rule since 7d2b227).
     // A custom tasks/<task>.review.md is still honored: its instructions are kept alongside the fix prompt.
     if (prev && prev.to && prev.verdict === 'needs fixes') {
       // Function replacers: prior-review findings are untrusted text, and a `$&`/`$1`/`$'` in a string
       // replacement would be read as a replacement directive and corrupt or inject into the fix prompt.
       let rb = fs.readFileSync(path.join(SKILL, 'templates', 'review-fix.md'), 'utf8')
         .replaceAll('{TASK}', () => task).replaceAll('{START}', () => START).replaceAll('{FROM}', () => prev.to).replaceAll('{FINDINGS}', () => prev.text || '(no findings recorded)');
+      rb += reviewContext(prev.to, { fixRange: true });
       if (custom) rb += `\n\nAdditional review instructions (tasks/${task}.review.md):\n${fs.readFileSync(rf, 'utf8')}`;
       return rb;
     }
