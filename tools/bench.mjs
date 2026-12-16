@@ -24,7 +24,9 @@ const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length 
 const mtok = (n) => `${(n / 1e6).toFixed(1)}M`;
 // Every token a label spent, divided by its passing runs. Fresh leaves out cache reads, which are billed cheaply.
 const perPass = (rows) => { const ok = rows.filter((r) => r.pass).length; const sum = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
-  return ok ? `${mtok(sum('tokens') / ok)} (${mtok(sum('fresh') / ok)} fresh)` : 'n/a'; };
+  // Rows written before `fresh` existed have no such field: say n/a rather than a misleading 0.0M.
+  const fresh = rows.some((r) => r.fresh != null) ? mtok(sum('fresh') / ok) : 'n/a';
+  return ok ? `${mtok(sum('tokens') / ok)} (${fresh} fresh)` : 'n/a'; };
 if (argv.includes('--report')) {
   let all = []; try { all = fs.readFileSync(path.join(ROOT, 'bench', 'results.jsonl'), 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)); } catch {}
   const labels = [...new Set(all.map((r) => r.label))];
