@@ -171,26 +171,81 @@ export const MAAS_MODELS = {
   // The same flash model with thinking turned off: about half the latency per model call.
   'deepseek-v4.1-flash-fast': { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash, no thinking (MaaS)', reasoning: false, options: { thinking: { type: 'disabled' } }, limit: { context: 200000, output: 65536 } },
 };
-// A `maas/<id>` model named in BUILD_MODEL, REVIEW_MODEL, STEP_REVIEW_MODEL or THINK_FALLBACK_MODEL that
-// is not built in is declared on the fly, so MAAS_BASE_URL + MAAS_API_KEY can point a lane at any
-// OpenAI-compatible endpoint (another region, or another vendor's API) without a code change.
-export function maasModels() {
-  const models = { ...MAAS_MODELS };
-  for (const v of ['BUILD_MODEL', 'REVIEW_MODEL', 'STEP_REVIEW_MODEL', 'THINK_FALLBACK_MODEL']) {
-    const m = String(process.env[v] || '').match(/^maas\/(.+)$/);
-    if (m && !models[m[1]]) models[m[1]] = { name: `${m[1]} (${v.toLowerCase()})`, reasoning: true, limit: { context: 128000, output: 32768 } };
+const MODEL_ENV = ['BUILD_MODEL', 'REVIEW_MODEL', 'STEP_REVIEW_MODEL', 'THINK_FALLBACK_MODEL'];
+const registeredModels = new Set();
+export function registerModels(models = []) {
+  for (const m of Array.isArray(models) ? models : [models]) {
+    const s = typeof m === 'string' ? m.trim() : '';
+    if (s && s !== 'none') registeredModels.add(s);
+  }
+}
+export function configuredModels() {
+  const out = [];
+  for (const v of MODEL_ENV) {
+    const m = String(process.env[v] || '').trim();
+    if (m && m !== 'none') out.push({ model: m, label: v.toLowerCase() });
+  }
+  for (const m of registeredModels) out.push({ model: m, label: 'brief' });
+  return out;
+}
+export function providerModels(prefix, base = {}) {
+  const models = { ...base };
+  const re = new RegExp(`^${prefix}/(.+)$`);
+  for (const { model, label } of configuredModels()) {
+    const m = model.match(re);
+    if (m && m[1] && !models[m[1]]) models[m[1]] = { name: `${m[1]} (${label})`, reasoning: true, limit: { context: 128000, output: 32768 } };
   }
   return models;
 }
+export function maasModels() { return providerModels('maas', MAAS_MODELS); }
+
+const customBase = () => String(process.env.CA_CUSTOM_BASE_URL || '').trim();
+const customKey = () => String(process.env.CA_CUSTOM_API_KEY || '').trim();
+function validBaseUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname;
+  } catch { return false; }
+}
+export function providerIssue(models) {
+  const refs = (Array.isArray(models) ? models : models === undefined ? configuredModels().map((x) => x.model) : [models])
+    .map((m) => String(m || '').trim());
+  const selected = refs.some((m) => /^custom\/.+/.test(m));
+  if (!selected) return null;
+  const base = customBase();
+  const key = customKey();
+  if (!base) return { key: 'custom', message: 'CA_CUSTOM_BASE_URL is required when a custom/ model is selected.' };
+  if (!validBaseUrl(base)) return { key: 'custom', message: 'CA_CUSTOM_BASE_URL is not a valid http(s) URL.' };
+  if (!key) return { key: 'custom', message: 'CA_CUSTOM_API_KEY is missing for the selected custom/ model. Set CA_CUSTOM_API_KEY and restart the lane.' };
+  return null;
+}
 export let maasKey;
-export const maasEnv = () => {
+export function providerEnv(models) {
+  if (models !== undefined) {
+    const issue = providerIssue(models);
+    if (issue) throw Object.assign(new Error(issue.message), { key: issue.key });
+    registerModels(models);
+  }
   maasKey ??= userEnv('MAAS_API_KEY');
-  if (!maasKey) return {};
+  const provider = {};
+  const keys = [];
+  if (maasKey) {
+    provider.maas = { npm: '@ai-sdk/openai-compatible', name: 'Huawei Cloud MaaS', options: { baseURL: MAAS_URL, apiKey: maasKey }, models: maasModels() };
+    keys.push('maas');
+  }
+  const base = customBase();
+  const key = customKey();
+  if (key && base && validBaseUrl(base)) {
+    provider.custom = { npm: '@ai-sdk/openai-compatible', name: 'Custom OpenAI-compatible', options: { baseURL: base, apiKey: key }, models: providerModels('custom') };
+    keys.push('custom');
+  }
+  if (!keys.length) return {};
   return {
-    CUSTOM_PROVIDER_KEYS: 'maas',
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: { maas: { npm: '@ai-sdk/openai-compatible', name: 'Huawei Cloud MaaS', options: { baseURL: MAAS_URL, apiKey: maasKey }, models: maasModels() } } }),
+    CUSTOM_PROVIDER_KEYS: keys.join(','),
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider }),
   };
-};
+}
+export const maasEnv = (models) => providerEnv(models);
 export function caEnv(extra = {}) {
   return {
     ...process.env, SHELL: workerShell(),

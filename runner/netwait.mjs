@@ -19,15 +19,37 @@ export function isNetworkError(text) {
   return NET_ERROR_PATTERNS.some((re) => re.test(s));
 }
 
-// The MaaS host a lane talks to; MAAS_BASE_URL can point at a proxy or a test double.
-export function modelHost(base = process.env.MAAS_BASE_URL || 'https://api-ap-southeast-1.modelarts-maas.com/openai/v1') {
+const MAAS_DEFAULT = 'https://api-ap-southeast-1.modelarts-maas.com/openai/v1';
+function validBase(raw) {
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname ? raw : '';
+  } catch { return ''; }
+}
+function providerBase(model) {
+  const mdl = String(model || process.env.BUILD_MODEL || process.env.REVIEW_MODEL || '');
+  if (mdl.startsWith('custom/')) return validBase(String(process.env.CA_CUSTOM_BASE_URL || '').trim());
+  return validBase(String(process.env.MAAS_BASE_URL || MAAS_DEFAULT).trim()) || MAAS_DEFAULT;
+}
+function endpoint(value) {
+  if (typeof value === 'string' && value && /^(custom|maas)\//.test(value)) return providerBase(value);
+  if (typeof value === 'string' && value) return value;
+  return providerBase();
+}
+
+// The model host a lane talks to; a model selects its provider endpoint, a URL selects itself.
+export function modelHost(value) {
+  const base = endpoint(value);
+  if (!base) return '';
   try { return new URL(base).hostname || 'api-ap-southeast-1.modelarts-maas.com'; }
   catch { return 'api-ap-southeast-1.modelarts-maas.com'; }
 }
 
 // The scheme://host[:port] of the configured endpoint, so a proxy or test double on a custom
 // protocol or port is probed where it actually listens. Falls back to the public MaaS origin.
-export function modelOrigin(base = process.env.MAAS_BASE_URL || 'https://api-ap-southeast-1.modelarts-maas.com/openai/v1') {
+export function modelOrigin(value) {
+  const base = endpoint(value);
+  if (!base) return '';
   try { return new URL(base).origin || 'https://api-ap-southeast-1.modelarts-maas.com'; }
   catch { return 'https://api-ap-southeast-1.modelarts-maas.com'; }
 }
@@ -35,18 +57,22 @@ export function modelOrigin(base = process.env.MAAS_BASE_URL || 'https://api-ap-
 // Default liveness probe: resolve the model host, then a HEAD request with a 5 s timeout. The
 // request uses the configured endpoint origin (scheme and port included); DNS uses the hostname
 // only. A DNS failure or a thrown fetch means offline; any HTTP answer (even 404/503) means up.
-export async function defaultProbe() {
-  const host = modelHost();
+export async function defaultProbe(model) {
+  const base = endpoint(model);
+  if (!base) return false;
+  const host = modelHost(base);
+  const origin = modelOrigin(base);
+  if (!host || !origin) return false;
   try { await dns.promises.lookup(host); } catch { return false; }
-  try { const r = await fetch(`${modelOrigin()}/`, { method: 'HEAD', signal: AbortSignal.timeout(5000) }); return !!r; }
+  try { const r = await fetch(`${origin}/`, { method: 'HEAD', signal: AbortSignal.timeout(5000) }); return !!r; }
   catch { return false; }
 }
 
 // Poll probe() until it answers true. A throw counts as offline. onWait runs after every failed
 // try (for live.log and the lane activity). Resolves { online, tries, waitedMs }; never rejects.
 // shouldStop(): checked every second while waiting; true ends the wait with { online: false, stopped: true }.
-export async function waitOnline({ probe, intervalMs = 15000, timeoutMs, onWait, shouldStop } = {}) {
-  const p = probe || defaultProbe;
+export async function waitOnline({ probe, model, intervalMs = 15000, timeoutMs, onWait, shouldStop } = {}) {
+  const p = probe || (() => defaultProbe(model));
   const t0 = Date.now();
   const deadline = Number.isFinite(timeoutMs) ? t0 + timeoutMs : Infinity;
   let tries = 0;

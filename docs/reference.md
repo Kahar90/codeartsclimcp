@@ -70,13 +70,28 @@ print a machine-readable line: `CA_RESULT {"lane":..,"result":..,"verdict":..,"e
   the CodeArts quota.
 - Per lane: first brief line `MODEL: maas/glm-5.3` (complex lanes only) and/or `REVIEW_MODEL: ...`. Globally: env
   `BUILD_MODEL`, `REVIEW_MODEL`. `NO_REVIEW=1` skips the review.
+- OpenAI-compatible direct endpoint: set `CA_CUSTOM_BASE_URL` and `CA_CUSTOM_API_KEY` in the
+  environment, then use `custom/<id>` for a build or review model. Custom keys are
+  environment-only (never persisted by `ca auth`) and stay separate from `MAAS_API_KEY`.
+  Split a direct DeepSeek build from a MaaS GLM review:
+
+  ```sh
+  export CA_CUSTOM_BASE_URL="<your-openai-compatible-base-url>"
+  export CA_CUSTOM_API_KEY="<your-custom-api-key>"
+  export MAAS_API_KEY="<your-maas-api-key>"
+  BUILD_MODEL="custom/deepseek-chat" REVIEW_MODEL="maas/glm-5.3" ca lane myrepo mytask
+  ```
+
+  MCP servers inherit the environment they were launched with, so restart the MCP server or
+  harness after changing these variables.
 
 ## Troubleshooting
 
 Run `ca doctor`; every failing row has a fix line. Common ones:
 
 - **Credentials missing or rejected** (exit 3): `ca auth` (or `ca auth --force` to replace a
-  rejected key); the summary names the key (AK/SK or MaaS).
+  rejected key); the summary names the key (AK/SK, MaaS or custom). For a rejected custom key,
+  update `CA_CUSTOM_API_KEY` and restart the lane; `ca auth` does not store custom keys.
 - **CodeArts CLI not found**: `ca onboard --yes` installs it.
 - **Folder not trusted**: `ca onboard --yes` adds the repo to the CodeArts trusted folders.
 - **Harness does not show the tools**: restart or reload the harness after setup (Claude
@@ -86,7 +101,7 @@ Run `ca doctor`; every failing row has a fix line. Common ones:
 - **Model service timeouts**: lanes back off 2, 4, 6 minutes and resume; see
   `interruptions` in the summary.
 
-Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `STALL_S`, `TOOL_STALL_S`, `THINK_S`, `MAX_RETRIES`,
+Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `CA_CUSTOM_BASE_URL`, `CA_CUSTOM_API_KEY`, `STALL_S`, `TOOL_STALL_S`, `THINK_S`, `MAX_RETRIES`,
 `MAX_FIXES`, `CHECK_TIMEOUT`, `LANE_TIMEOUT`, `NO_COMMIT_S` (900; `0` disables: a running builder
 with no new commit this long raises a blocker the lead sees at once), `FIRST_WRITE_S` (300) and `READ_STREAK` (25) (the runner steers a builder
 that stays this long or reads this many times without changing a file to make its first change; `0` disables each, a brief line

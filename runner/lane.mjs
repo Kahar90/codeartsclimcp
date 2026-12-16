@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { authProblem } from './authsignal.mjs';
-import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, health, hhmmss, killTree, laneId, lanes, now, oneLine, readJSON, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
+import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, health, hhmmss, killTree, laneId, lanes, now, oneLine, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
 import { runOrdered } from './gate.mjs';
@@ -174,6 +174,9 @@ export async function runLane(repoArg, task, opts = {}) {
   // Step reviews are an early warning, not the gate: they may use a faster model (STEP_REVIEW_MODEL env or brief line)
   // so they do not compete with the final review for the review model. The final review always uses REVIEW.
   const STEP_REVIEWER = (brief.match(/^\s*STEP_REVIEW_MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.stepReview || REVIEW;
+  registerModels([BUILD, FALLBACK, REVIEW, STEP_REVIEWER]);
+  const provider = providerIssue([BUILD, FALLBACK, REVIEW, STEP_REVIEWER]);
+  if (provider) die(provider.message);
   const stepReviewLine = (brief.match(/^\s*STEP_REVIEW:\s*([\w-]+)/m) || [])[1];
   const STEP_REVIEW = process.env.STEP_REVIEW !== '0' && !/^off$/i.test(stepReviewLine || '') && !CFG.noReview;
   // REVIEW_FIXES: how many review-fix rounds a final "needs fixes" verdict may trigger in place. A brief
@@ -921,7 +924,7 @@ export async function runLane(repoArg, task, opts = {}) {
         };
         onWait({ tries: 0, waitedMs: 0 });
         say(`network down (${oneLine(what, 140)}); waiting up to ${netWaitS}s (no retry used)`);
-        const net = await waitOnline({ timeoutMs: netWaitS * 1000, onWait, shouldStop: () => fs.existsSync(stopFile) });
+        const net = await waitOnline({ model, timeoutMs: netWaitS * 1000, onWait, shouldStop: () => fs.existsSync(stopFile) });
         if (net.stopped) return { ok: false, sid, reason: 'stopped' };
         if (net.online) {
           say(`network is back after ${dur(net.waitedMs)}; resuming the same session (no retry used)`);
