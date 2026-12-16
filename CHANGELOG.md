@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.1 (2026-12-16)
+
+- Lanes on the default config start again: the default MaaS builder, step-review and think-fallback model is now
+  `maas/deepseek-v4.1-flash-1017` (MaaS removed `deepseek-v4.1-flash`, which returned 404 ModelArts.81009).
+  `maas/deepseek-v4.1-flash-fast` sends the same ID. Briefs with `MODEL: maas/deepseek-v4.1-flash` must change it.
+- `ca doctor` checks every configured `maas/` model (env defaults and `tasks/*.md` brief lines) against the key's
+  `/models` list, with a `fail` row that names the closest available ID for each missing one.
+- `ca lane` refuses to start, before its server, when the `/models` list lacks one of the lane's models. When
+  `/models` cannot be reached, it warns and starts.
+- A "model does not exist" error ends the lane on the first attempt with exit 1 and names the model, instead of
+  three resumes and a fresh session.
+- An abort after a retry that named only HTTP 429 is now a rate limit (a pattern held backspace bytes, not `\b`).
+
 ## 0.10.0 (2026-12-16)
 
 - Faster MCP reads for lane status, summaries and plans.
