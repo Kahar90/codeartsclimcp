@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { CA_ENTRY, EXE, HERE, PLANS, REG, ackNote, alive, caEnv, compact, controlTarget, dashUrl, die, dur, findLane, health, killTree, laneAlive, laneId, laneIndex, laneLookup, laneMemoFor, laneSeen, lanes, lanesSnapshot, now, oneLine, pickOne, planClosed, plans, plansSnapshot, readAcks, readJSON, readJSONCached, resultOf, setAck, sleep, stepProgress, withRegistrySnapshot, writeAcks } from './common.mjs';
 import { laneActions, laneKind } from './controls.mjs';
 import { classify, finishLaneFile } from './lanestate.mjs';
-import { tokenTotal, withTotal } from './tokens.mjs';
+import { fmtFreshTokens, freshTokens, tokenTotal, withTotal } from './tokens.mjs';
 
 // ---------- control commands ----------
 export function laneHealthOf(l) { const m = laneMemoFor(l); if (m.health === undefined) m.health = health(l.s); return m.health; }
@@ -77,7 +77,7 @@ export function laneRow(l) {
 export function statusRow(l) {
   const s = l.s; const pg = stepProgress(s); const sm = path.join(l.dir, 'summary.md');
   return { ...laneRow(l), id: l.id, task: l.task, repo: l.repo, result: s.result || '', reason: s.reason || '', status: laneStatusOf(l),
-    progress: { done: pg.done, total: pg.total, current: pg.current }, tokens: withTotal(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s),
+    progress: { done: pg.done, total: pg.total, current: pg.current }, tokens: withTotal(s.tokens), tokensFresh: freshTokens(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s),
     blocked: s.blocker || null, summaryPath: fs.existsSync(sm) ? sm : null, dashUrl: dashUrl() };
 }
 // cacheWrite bills into the totals but is not modeled by tokens.mjs (kept read-only): carry it here.
@@ -157,7 +157,7 @@ export function summaryResult(args) {
     if (!args.includes('--json')) return { l, text };
     const pg = stepProgress(s);
     const data = { id: l.id, task: l.task, repo: l.repo, result: s.result || '', status: laneStatusOf(l), reason: s.reason || '', verdict: s.verdict || '',
-      elapsedMs: (s.finishedAt || now()) - s.startedAt, tokens: withTotal(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s), commits: s.commitLog || [], steps: pg.list,
+      elapsedMs: (s.finishedAt || now()) - s.startedAt, tokens: withTotal(s.tokens), tokensFresh: freshTokens(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s), commits: s.commitLog || [], steps: pg.list,
       gates: s.gates || [], steers: s.steers || [], interruptions: s.interruptions || [], outside: s.outside || [], summary: text, dir: l.dir, blocked: s.blocker || null };
     return { l, text, json: JSON.stringify(data, null, 2) };
   });
@@ -170,6 +170,7 @@ export function cmdSummary(args) {
   if (r.text) { process.stdout.write(r.text.endsWith('\n') ? r.text : r.text + '\n'); return; }
   console.log(`lane ${l.id} ${s.result ? s.result + ', no summary.md yet' : 'still running'}`);
   printRows([laneRow(l)]);
+  console.log(fmtFreshTokens(s.tokens));
 }
 export async function cmdTail(args) {
   const follow = args.includes('-f'); const ni = args.indexOf('-n'); const n = ni >= 0 ? Number(args[ni + 1]) : 40;

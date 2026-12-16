@@ -119,7 +119,7 @@ const cj = lastJson(cw.out);
 const row0 = cj && (cj.lanes || [])[0];
 const keys = row0 ? Object.keys(row0).sort() : [];
 const sKeys = row0 && row0.status ? Object.keys(row0.status).sort() : [];
-check('compact wait row has only the listed fields', JSON.stringify(keys) === JSON.stringify(['commits', 'lane', 'next', 'progress', 'status', 'tokens']), JSON.stringify(keys));
+check('compact wait row has only the listed fields', JSON.stringify(keys) === JSON.stringify(['commits', 'lane', 'next', 'progress', 'status', 'tokens', 'tokensFresh']), JSON.stringify(keys));
 check('compact wait status has key, label and attention only', JSON.stringify(sKeys) === JSON.stringify(['attention', 'key', 'label']), JSON.stringify(sKeys));
 check('compact wait row carries lane, progress, commits, tokens and next', !!row0 && row0.lane === 'demo-repo--donec' && /^\d+\/\d+$/.test(row0.progress || '') && typeof row0.commits === 'number' && typeof row0.tokens === 'number' && typeof row0.next === 'string', JSON.stringify(row0));
 check('ca wait without --compact still returns the full result rows', (() => { const fw = ca(['wait', 'demo-repo--donec', '--json', '--quiet', '--timeout', '10']); const fj = lastJson(fw.out); const r = fj && (fj.lanes || [])[0]; return !!r && r.lane === 'demo-repo--donec' && r.result === 'done' && r.progress === undefined; })());
