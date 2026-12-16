@@ -126,7 +126,32 @@ async function crossRetry() {
   const r = await run(process.execPath, [CA, 'lane', f.repo, 'work'], { cwd: f.repo, env: { ...base, CA_REGISTRY: own, STEP_REVIEW: '1', NO_REVIEW: '0', FAKE_STEP_REVIEW_MS: '500', MAX_RETRIES: '3' }, timeout: 200000 });
   return { code: r.status, st: stateOf(f.repo), out: (r.stdout || '') + (r.stderr || '') };
 }
-const [A, B, C, D] = await pool(4, [rejected, retried, slow, crossRetry]);
+// The builder's turn reports a 429 retry, a lead steer lands in that busy turn, then the turn aborts: the
+// steer joins the running turn, so the abort still finds its own turn's retry and is classed as rate.
+async function steerThenRate() {
+  const f = mkRepo('steerrate', { script: ['retry:Too many requests, the rate limit is 1000 tokens per minute+wait:9000+abortturn', 'commit:1', 'ok'] });
+  const env = { ...base, RATE_BACKOFF_S: '1' };
+  await ca(env, 'lane', f.repo, 'work', '--detach');
+  await waitUntil(() => fs.existsSync(path.join(f.repo, 'fake-turns.log')), 60000);
+  await sleep(1500);
+  await ca(env, 'steer', f.id, 'steer-rate: keep going');
+  const end = await waitUntil(() => stateOf(f.repo)?.result && stateOf(f.repo), 120000);
+  await ca(env, 'stop', f.id); await sleep(500);
+  return { end, prompts: jsonl(f.repo, 'fake-prompts.log'), aborts: jsonl(f.repo, 'fake-aborts.log') };
+}
+// A steer prompt_async rejects when the turn has ended: send() puts back what it marked, so the lane is not
+// left busy while its gates run (the CHECK line holds the gate for 8 s so the state can be read there).
+async function rejectedAtIdle() {
+  const f = mkRepo('idlereject', { script: ['commit:1+wait:5000', 'ok'], brief: 'Goal: one page.\n1. Write page1.html. Commit.\nCHECK: node -e "setTimeout(() => {}, 8000)"\n' });
+  const env = { ...base, FAKE_PROMPT_FAIL: 'steer-idle' };
+  await ca(env, 'lane', f.repo, 'work', '--detach');
+  await waitUntil(() => fs.existsSync(path.join(f.repo, 'fake-turns.log')), 60000);
+  await ca(env, 'steer', f.id, 'steer-idle: one more thing');
+  const gate = await waitUntil(() => { const st = stateOf(f.repo); return st?.phase === 'gate' && /running check/.test(st.activity || '') && jsonl(f.repo, 'fake-prompt-fails.log').length >= 1 ? st : null; }, 60000);
+  await ca(env, 'stop', f.id); await sleep(500);
+  return { gate };
+}
+const [A, B, C, D, E2, F] = await pool(6, [rejected, retried, slow, crossRetry, steerThenRate, rejectedAtIdle]);
 
 check('rejected steer: the question became a blocker first', !!A.q, JSON.stringify(A.st?.blocker));
 check('rejected steer: prompt_async was tried and rejected (retried, not dropped)', !!A.failedOnce && A.fails.length >= 2 && !A.prompts.some((p) => /steer-reject/.test(p.text)), `fails ${A.fails.length}`);
@@ -150,6 +175,15 @@ const buildIntr = (D.st?.interruptions || []).filter((i) => i.phase === 'build' 
 check('cross-session retry: a step review ran during the builder turn (the fixture works)', (D.st?.stepReviews || []).length >= 1, `${(D.st?.stepReviews || []).length}`);
 check('cross-session retry: the builder abort is not classed as rate', buildIntr.length >= 1 && !buildIntr.some((i) => i.kind === 'rate'), JSON.stringify(buildIntr));
 check('cross-session retry: the lane recovers and ends done', D.code === 0 && D.st?.result === 'done', `${D.code} ${D.st?.result} ${D.st?.reason}`);
+
+const steerP = E2.prompts.find((p) => /steer-rate/.test(p.text));
+const rateAt = (E2.end?.interruptions || []).find((i) => i.kind === 'rate')?.at;
+const intrKinds = (E2.end?.interruptions || []).filter((i) => i.phase === 'build' || i.phase === 'fix').map((i) => i.kind);
+check('steer then rate: the steer was accepted inside the turn, before the abort', !!steerP && !!rateAt && steerP.t < rateAt, `steer ${steerP?.t} rate ${rateAt}`);
+check('steer then rate: the abort after the turn\'s 429 retry is classed as rate, not other', intrKinds.includes('rate') && !intrKinds.includes('other'), JSON.stringify(intrKinds));
+check('steer then rate: the lane ends done', E2.end?.result === 'done', `${E2.end?.result} ${E2.end?.reason}`);
+
+check('rejected steer at turn end: the lane is not left busy while its gates run', !!F.gate && F.gate.busy === false, JSON.stringify(F.gate && { phase: F.gate.phase, busy: F.gate.busy, activity: F.gate.activity }));
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;

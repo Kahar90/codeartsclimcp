@@ -108,12 +108,14 @@ function playReview(sid, text) {
 //   stage:REL  stages REL (git add REL), no commit
 //   stepfile:K writes page<K>.html and commits only that file as "step K: thing K" (other changes stay)
 //   abortturn  ends the turn with a bare MessageAbortedError session error (no retries before it)
+//   retry:TEXT reports one model-service retry with TEXT (status retry, then busy again), inside the turn
 async function playChain(sid, kind) {
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
   for (const part of kind.split('+')) {
     const [verb, arg = ''] = [part.split(':')[0], part.split(':').slice(1).join(':')];
     if (verb === 'abortturn') { emit('session.error', { sessionID: sid, error: { name: 'MessageAbortedError', data: { message: 'Aborted' } } }); setTimeout(() => finish(sid), 300); return; }
     if (verb === 'stage') { git('add', '--', arg); continue; }
+    if (verb === 'retry') { setStatus(sid, 'retry', { attempt: 1, message: arg || 'Too many requests' }); await sleepMs(200); setStatus(sid, 'busy'); continue; }
     if (verb === 'stepfile') { fs.writeFileSync(`page${arg}.html`, `<p>thing ${arg}</p>\n`); git('add', '--', `page${arg}.html`); git('commit', '-qm', `step ${arg}: thing ${arg}`, '--', `page${arg}.html`); continue; }
     for (let d = 0; d < Number(process.env.FAKE_DELTAS || 0); d++) emit('message.part.updated', { part: { id: `p${++n}`, sessionID: sid, messageID: `m${n}`, type: 'tool-request-delta', callID: `c${n}`, tool: 'bash' }, delta: `{"command":"${d}` });
     if (verb === 'commit') { fs.writeFileSync(`page${arg}.html`, `<p>thing ${arg}</p>\n`); git('add', '-A'); git('commit', '-qm', `step ${arg}: thing ${arg}`); }

@@ -583,11 +583,27 @@ export async function runLane(repoArg, task, opts = {}) {
   // ---- session helpers ----
   const newSession = async (title) => (await server.api('POST', '/session', { title })).id;
   const send = async (sid, text, model, agent) => {
+    const s = sx(sid); const key = text.trim();
+    // Everything send() marks is put back when prompt_async fails, so a rejected prompt never leaves the
+    // lane marked busy on a turn that did not start (the caller keeps its steer or ends the lane).
+    const was = { model: sessionModel.get(sid), hadKey: sent.has(key), s: { error: s.error, sawBusy: s.sawBusy, lastAct: s.lastAct, sentAt: s.sentAt, turn: s.turn },
+      S: { activeSession: S.activeSession, busy: S.busy, turnStartAt: S.turnStartAt, lastToolAt: S.lastToolAt, lastTextAt: S.lastTextAt } };
     if (model) sessionModel.set(sid, model);
-    sent.add(text.trim()); const s = sx(sid); s.error = null; s.sawBusy = false; s.lastAct = now(); s.sentAt = now(); s.turn = (s.turn || 0) + 1;
+    // A prompt sent into a running turn (a steer) is queued by the server and joins that turn, so it does
+    // not move the turn counter that scopes model-service retries: a rate-limit abort right after a
+    // steer still finds its own turn's retries and is classed as rate.
+    sent.add(key); s.error = null; s.sawBusy = false; s.lastAct = now(); s.sentAt = now(); if (!s.busy) s.turn = (s.turn || 0) + 1;
     S.activeSession = sid; S.busy = true;
     S.turnStartAt = now(); S.lastToolAt = 0; S.lastTextAt = 0;
-    await server.api('POST', `/session/${sid}/prompt_async`, { model: splitModel(model), ...(agent ? { agent } : {}), parts: [{ type: 'text', text }] });
+    try {
+      await server.api('POST', `/session/${sid}/prompt_async`, { model: splitModel(model), ...(agent ? { agent } : {}), parts: [{ type: 'text', text }] });
+    } catch (err) {
+      if (was.model === undefined) sessionModel.delete(sid); else sessionModel.set(sid, was.model);
+      if (!was.hadKey) sent.delete(key);
+      Object.assign(s, was.s); Object.assign(S, was.S);
+      if (S.activeSession === sid) S.busy = s.busy; // the session's own busy flag, as its events last set it
+      throw err;
+    }
   };
   const abort = async (sid) => {
     const s = sx(sid); s.aborting = true;
