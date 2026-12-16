@@ -304,19 +304,22 @@ export function classify({ s, alive, health, handled, note, closed, progress, ca
     health: { kind: h.kind, text: h.text }, end: end || null };
 }
 
-// Close a live state in place: record the structured end, the reason (only when empty), the
-// finished phase and the timestamps. A missing state, a finished state (a terminal state is
-// written once) or an undeclared result changes nothing. Returns the state.
+// Close a live state in place: record the structured end, the exit code, the reason, the finished
+// phase and the timestamps. A missing state, a finished state (a terminal state is written once),
+// a corrupt end or an undeclared result changes nothing. Returns the state.
 export function finishState(s, end = {}) {
-  if (!s || s.result || !RESULTS.includes(end.result)) return s;
+  if (!s || typeof s !== 'object' || s.result || !end || !RESULTS.includes(end.result)) return s;
+  const at = Date.now();
   s.result = end.result;
   s.end = { result: end.result, cause: CAUSES.includes(end.cause) ? end.cause : 'unknown', detail: String(end.detail || '') };
-  if (!s.reason && end.detail) s.reason = String(end.detail);
+  if (end.reason !== undefined) s.reason = String(end.reason);
+  else if (!s.reason && end.detail) s.reason = String(end.detail);
+  if (end.exitCode !== undefined) s.exitCode = end.exitCode;
+  if (end.activity !== undefined) s.activity = end.activity;
   s.phase = 'finished';
   s.busy = false;
-  s.updatedAt = Date.now();
-  s.finishedAt = Date.now();
-  if (end.activity) s.activity = end.activity;
+  s.updatedAt = at;
+  s.finishedAt = at;
   return s;
 }
 
@@ -324,7 +327,7 @@ export function finishState(s, end = {}) {
 // write, so a reader never sees half a terminal state. A finished lane, a missing dir or an
 // unusable end changes nothing on disk and returns false.
 export function finishLaneFile(dir, s, end = {}) {
-  if (!dir || !s || s.result || !RESULTS.includes(end.result)) return false;
+  if (!dir || !s || typeof s !== 'object' || s.result || !end || !RESULTS.includes(end.result)) return false;
   finishState(s, end);
   writeAtomic(path.join(dir, 'state.json'), JSON.stringify(s, null, 2));
   return true;
