@@ -34,25 +34,59 @@ export function checksByStep(brief, stepList) {
   return (n) => (n === null || n === last ? all : own.get(n) || []);
 }
 
-const handRule = (runnerCommit) => `Once every CHECK line passes, stop${runnerCommit ? ' and end your turn' : ' after the commit'}. Do not hand-test (no ad hoc node -e, curl, REPL or throwaway script runs to try the code). If you want an extra case, add it as a test file and run it through a CHECK line or the test file itself.`;
+// "line 1", "lines 1 and 3", "lines 1, 2 and 4" for CHECK line indices (0-based in, 1-based out).
+const lineList = (idx) => {
+  const n = idx.map((i) => i + 1);
+  return n.length === 1 ? `line ${n[0]}` : `lines ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
+};
+
+// Which CHECK lines gate each numbered step, for the first build prompt. Profiling (step 4e) showed a
+// builder told only "the runner runs that step's CHECK lines" spend four turns and about 23k tokens
+// reading the lane folder to work out which lines those were.
+function checkMap({ stepList, stepChecks, checkCount }) {
+  if (!checkCount || stepList.length < 2) return '';
+  const last = stepList[stepList.length - 1].n;
+  const parts = stepList.map((s) => {
+    if (s.n === last) return `step ${s.n}: every line`;
+    const own = stepChecks(s.n);
+    return `step ${s.n}: ${own.length ? lineList(own) : 'none'}`;
+  });
+  return `CHECK lines by step (${parts.join('; ')}). A CHECK line can fail until the step it belongs to is done.`;
+}
+
+// The CHECK lines the runner gates one step with under COMMIT: runner, in words the builder can act on.
+function stepGate({ step, lines, lastStep }) {
+  if (step.n === lastStep) return `The runner checks step ${step.n} with every CHECK line.`;
+  if (lines.length) return `The runner checks step ${step.n} with CHECK ${lineList(lines)}; the other CHECK lines may still fail until their steps are done.`;
+  return `Step ${step.n} has no CHECK line of its own: when your turn ends with changes the runner commits it without running a check. Every CHECK line runs after step ${lastStep}, the last step, so a CHECK line that fails now is expected; do not try to make it pass yet.`;
+}
+
+const runnerFolder = (task) => `tasks/${task}.lane/ is the runner's folder (its state, logs, inbox and check helper): do not read, edit or commit anything in it; only run its check helper as shown below.`;
+
+const handRule = (runnerCommit, perStep) => `${runnerCommit ? (perStep ? 'When this step is done and its CHECK lines pass, end your turn.' : 'Once every CHECK line passes, stop and end your turn.') : 'Once every CHECK line passes, stop after the commit.'} Do not hand-test (no ad hoc node -e, curl, REPL or throwaway script runs to try the code). If you want an extra case, add it as a test file and run it through a CHECK line or the test file itself.`;
 
 // Appended to the first build prompt (and to a resumed lane's first prompt).
-export function builderRules({ runnerCommit, handTestOff, step, stepCount }) {
-  const out = [];
+export function builderRules({ task, runnerCommit, handtest = 'on', step, stepList = [], stepChecks = () => [], checkCount = 0 }) {
+  const stepCount = stepList.length;
+  const lastStep = stepCount ? stepList[stepCount - 1].n : null;
+  const perStep = runnerCommit && stepCount > 1 && !!step;
+  const out = [runnerFolder(task)];
+  const map = checkMap({ stepList, stepChecks, checkCount });
+  if (map) out.push(map);
   if (runnerCommit) {
     out.push(`COMMIT: runner is set for this lane: the runner commits, you do not. Never run git commit, git add, git stash or git reset, and ignore any instruction above to commit.`
-      + (stepCount > 1 && step
-        ? ` Do one numbered step per turn: do step ${step.n} now, then end your turn. The runner then runs that step's CHECK lines, commits it as "step ${step.n}: <title>" when they pass, and sends you the next step.`
+      + (perStep
+        ? ` Do one numbered step per turn: do step ${step.n} now, then end your turn. The runner then runs that step's CHECK lines, commits it as "step ${step.n}: <title>" when they pass, and sends you the next step. ${stepGate({ step, lines: stepChecks(step.n), lastStep })}`
         : ` Do the work, then end your turn. The runner then runs the CHECK lines and commits when they pass.`));
   }
-  if (handTestOff) out.push(handRule(runnerCommit));
-  return out.length ? `\n\n${out.join('\n')}` : '';
+  if (handtest === 'off') out.push(handRule(runnerCommit, perStep));
+  return `\n\n${out.join('\n')}`;
 }
 
 export const stepSubject = (step) => `step ${step.n}: ${oneLine(step.text, 120)}`;
 
-export function nextStepPrompt({ subject, next, handTestOff }) {
-  return `The runner committed the previous step as "${subject}". Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass.${handTestOff ? ' ' + handRule(true) : ''}`;
+export function nextStepPrompt({ subject, next, lines = [], lastStep, handtest = 'on' }) {
+  return `The runner committed the previous step as "${subject}". Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass. ${stepGate({ step: next, lines, lastStep })}${handtest === 'off' ? ' ' + handRule(true, true) : ''}`;
 }
 
 // The ending of every runner message that asks the builder for more work: "commit" in the default

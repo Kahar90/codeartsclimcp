@@ -1969,7 +1969,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     // here only: every continuation (contBrief, resumeMsg, review fix rounds) keeps the plain brief.
     if (RUNNER_COMMIT || HANDTEST_OFF) L(`== brief modes: commit ${RUNNER_COMMIT ? 'runner' : 'worker'}, hand-testing ${HANDTEST_OFF ? 'off' : 'on'}`);
     S.modes = { commit: RUNNER_COMMIT ? 'runner' : 'worker', handTest: HANDTEST_OFF ? 'off' : 'on' };
-    first += builderRules({ runnerCommit: RUNNER_COMMIT, handTestOff: HANDTEST_OFF, step: stepList.find((x) => uncommittedSteps(S.stepList, S.commitLog).includes(x.n)) || stepList[0], stepCount });
+    first += builderRules({ task, runnerCommit: RUNNER_COMMIT, handtest: HANDTEST_OFF ? 'off' : 'on', step: stepList.find((x) => uncommittedSteps(S.stepList, S.commitLog).includes(x.n)) || stepList[0], stepList, stepChecks, checkCount: checks.length });
     await send(sid, first + builderContext(repo, brief) + CHECK_HELP, BUILD);
     // A final "needs fixes" verdict no longer ends the lane. The findings go back to the same builder
     // session (context kept), the gates run again and the review runs again, up to REVIEW_FIXES rounds.
@@ -2014,7 +2014,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
             phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
             continue;
           }
-          if (rc.next) { phase('build', `step ${rc.next.n}`); await send(sid, nextStepPrompt({ subject: rc.subject, next: rc.next, handTestOff: HANDTEST_OFF }) + CHECK_HELP, buildModel); continue; }
+          if (rc.next) { phase('build', `step ${rc.next.n}`); await send(sid, nextStepPrompt({ subject: rc.subject, next: rc.next, lines: stepChecks(rc.next.n), lastStep: stepList[stepCount - 1].n, handtest: HANDTEST_OFF ? 'off' : 'on' }) + CHECK_HELP, buildModel); continue; }
         }
         phase('gate', 'running gates');
         // The git clean part runs first: a wrong tree ends the loop before any model call, and once it

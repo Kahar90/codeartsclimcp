@@ -72,6 +72,8 @@ check('one step: the tree is clean at the end', !one.dirty, one.dirty);
 check('two steps: the runner commits each step in order with its title', two.code === 0 && two.st?.result === 'done' && JSON.stringify(two.log.map((c) => c.subject)) === JSON.stringify(['step 1: Write page1.html. Commit.', 'step 2: Write page2.html. Commit.']) && two.log.every((c) => /committed by the runner/.test(c.body)), brief(two));
 check('two steps: the first prompt asks for step 1 only', /do step 1 now, then end your turn/.test(two.prompts[0]?.text || ''), (two.prompts[0]?.text || '').slice(-300));
 check('two steps: the next prompt says step 1 was committed and asks for step 2', /The runner committed the previous step as "step 1: Write page1\.html\. Commit\."\. Now do step 2/.test(two.prompts[1]?.text || ''), (two.prompts[1]?.text || '').slice(0, 200));
+check('two steps: the first prompt names step 1\'s CHECK line, maps the steps and claims the lane folder for the runner', /The runner checks step 1 with CHECK line 1\b/.test(two.prompts[0]?.text || '') && /step 1: line 1; step 2: every line/.test(two.prompts[0]?.text || '') && /tasks\/work\.lane\/ is the runner's folder/.test(two.prompts[0]?.text || ''), (two.prompts[0]?.text || '').slice(-900));
+check('two steps: the next prompt says the last step is checked with every CHECK line', /The runner checks step 2 with every CHECK line/.test(two.prompts[1]?.text || ''), (two.prompts[1]?.text || '').slice(0, 400));
 check('two steps: step 1 ran only its own CHECK line, step 2 every line', JSON.stringify((two.st?.runnerCommits || []).map((c) => c.checks)) === '[1,2]', JSON.stringify(two.st?.runnerCommits));
 
 // no line: the worker-commit path is unchanged
