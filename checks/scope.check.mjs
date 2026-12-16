@@ -1,14 +1,9 @@
-// Contract check for machine-wide setup: `ca setup <harness> --user` writes only user-level config
-// (nothing in the repo), `ca onboard` uses it by default (`--repo-only` keeps repo files), Codex
-// config is always written and stale paths are replaced, multi-line notes survive.
-// Every home dir is a temp dir (HOME, USERPROFILE, APPDATA, CODEX_HOME, CLAUDE_CONFIG_DIR).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const caFwd = CA.replace(/\\/g, '/');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-scope-'));
 const home = path.join(tmp, 'home'); fs.mkdirSync(home);
@@ -27,14 +22,13 @@ delete env.XDG_CONFIG_HOME;
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { cwd: tmp, env, encoding: 'utf8', timeout: 90000, input: '' }); return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), stdout: r.stdout || '' }; };
 const rd = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
 const js = (p) => { try { return JSON.parse(rd(p)); } catch { return null; } };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+const { results, check } = checks(220);
 const isServer = (s) => s && s.command === 'node' && Array.isArray(s.args) && s.args[0].replace(/\\/g, '/') === caFwd && s.args[1] === 'mcp';
 const mkrepo = (name) => { const d = path.join(tmp, name); fs.mkdirSync(d); spawnSync('git', ['init', '-q'], { cwd: d }); spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: d }); return d; };
 const repoClean = (d) => fs.readdirSync(d).filter((f) => f !== '.git').length === 0;
 const vscodeUser = process.platform === 'win32' ? path.join(appdata, 'Code', 'User')
   : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Code', 'User') : path.join(home, '.config', 'Code', 'User');
 
-// ---- ca setup <h> --user: user files only ----
 const repo = mkrepo('app');
 let r = ca(['setup', 'kiro', repo, '--user']);
 const km = js(path.join(home, '.kiro', 'settings', 'mcp.json'));
@@ -64,7 +58,6 @@ check('codex --user: config.toml written without --write', r.code === 0 && /\[mc
 check('codex --user: read-only tools pre-approved', /\[mcp_servers\.codearts\.tools\.ca_status\]\s*\napproval_mode = "approve"/.test(toml));
 check('codex --user: ~/.codex/AGENTS.md has the workflow block', /codearts-lanes:start[\s\S]*codearts-lanes:end/.test(rd(path.join(codexHome, 'AGENTS.md')) || ''));
 check('codex --user: nothing written in the repo', repoClean(repo));
-// stale path in an existing block is replaced, other config kept, no duplicate tables
 fs.mkdirSync(codexHome, { recursive: true });
 fs.writeFileSync(path.join(codexHome, 'config.toml'), 'model = "x"\n\n[mcp_servers.codearts]\ncommand = "node"\nargs = ["C:/old/place/ca.mjs", "mcp"]\n\n[mcp_servers.codearts.tools.ca_status]\napproval_mode = "approve"\n\n[mcp_servers.other]\ncommand = "y"\n');
 r = ca(['setup', 'codex', repo, '--user']);
@@ -75,7 +68,6 @@ check('codex: no duplicate tables', (t2.match(/^\[mcp_servers\.codearts\]$/gm) |
 r = ca(['setup', 'codex', repo, '--user']);
 check('codex: rerun leaves the file unchanged', rd(path.join(codexHome, 'config.toml')) === t2 && /unchanged/.test(r.out), r.out);
 
-// claude: user skill, user settings permissions, user MCP server (JSON merge when the claude CLI is not used)
 fs.mkdirSync(claudeDir, { recursive: true });
 fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({ numStartups: 5, mcpServers: { other: { type: 'stdio', command: 'x', args: [] } } }, null, 2));
 fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({ theme: 'dark', permissions: { allow: ['Bash(ls:*)'] } }, null, 2));

@@ -1,38 +1,25 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
+import { harness, finish, ROOT, CA } from './lib/fakelane.mjs';
 import { allReusable, fingerprintReuse } from '../runner/gate.mjs';
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-partial-')));
-const reg = path.join(tmp, 'registry');
-const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, '{"security":{"trustedFolders":[]}}');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
-// A CHECK line that counts its own runs by appending to a per-line file under the lane dir (which the
-// runner keeps out of git, so writing it never changes the content fingerprint).
+const { tmp, results, check, base } = harness('ca-partial-', { env: { CA_NO_UPDATE_CHECK: '1', MAX_FIXES: '1' } });
 const counter = (n) => `node -e "require('fs').appendFileSync('tasks/work.lane/count${n}.txt','x')"`;
-// Fails the first time it runs and passes afterwards: a failed worker run whose marker also lives in the
-// ignored lane dir, so the retry passes without the marker changing the fingerprint.
 const failOnce = `node -e "const fs=require('fs');fs.appendFileSync('tasks/work.lane/count1.txt','x');if(!fs.existsSync('tasks/work.lane/once.txt')){fs.writeFileSync('tasks/work.lane/once.txt','1');console.log('first run fails');process.exit(3)}console.log('ok now')"`;
-// Writes an untracked, non-ignored file: a check that mutates the content under test.
 const mutate = `node -e "const fs=require('fs');fs.appendFileSync('tasks/work.lane/count1.txt','x');fs.writeFileSync('mutated.txt','m')"`;
-// Always fails, without touching the tree.
 const alwaysFail = `node -e "require('fs').appendFileSync('tasks/work.lane/count1.txt','x');console.log('boom');process.exit(3)"`;
 
 async function lane(name, script, lines) {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
-  fs.copyFileSync(path.join(root, 'checks/lib/fake-codearts.cjs'), path.join(repo, 'serve'));
+  fs.copyFileSync(path.join(ROOT, 'checks/lib/fake-codearts.cjs'), path.join(repo, 'serve'));
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\n');
   fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), `Goal: one page.\n1. Write page1.html. Commit.\n` + lines.map((c) => `CHECK: ${c}`).join('\n') + '\n');
   const g = (...args) => spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@local', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true });
   g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'fixture');
-  const r = await run(process.execPath, [path.join(root, 'runner/ca.mjs'), 'lane', repo, 'work'], {
-    cwd: repo, timeout: 90000,
-    env: { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CA_NO_UPDATE_CHECK: '1', CODEARTS_EXE: process.execPath, NO_REVIEW: '1', MAX_FIXES: '1', STALL_S: '60', THINK_S: '0', LANE_TIMEOUT: '200', CODEARTS_CLI_AK: 'fake', CODEARTS_CLI_SK: 'fake' },
+  const r = await run(process.execPath, [CA, 'lane', repo, 'work'], {
+    cwd: repo, timeout: 90000, env: { ...base, LANE_TIMEOUT: '200', CODEARTS_CLI_AK: 'fake', CODEARTS_CLI_SK: 'fake' },
   });
   const read = (f) => { try { return fs.readFileSync(path.join(repo, f), 'utf8'); } catch { return ''; } };
   let st = null; try { st = JSON.parse(read('tasks/work.lane/state.json')); } catch {}
@@ -41,10 +28,7 @@ async function lane(name, script, lines) {
     runs: (n) => read(`tasks/work.lane/count${n}.txt`).length, status: g('status', '--porcelain').stdout };
 }
 
-let fails = 0;
 try {
-  // G1/G2: fingerprint reuse shares one scan across consecutive hits, invalidates before a real check
-  // so a mutation is seen, and refuses partial or stale parallel reuse without scanning a missing set.
   let scans = 0; let tree = 'a';
   const reuse = fingerprintReuse(() => { scans++; return tree; });
   check('G1 consecutive cached hits share one content scan', reuse.reuse('a') && reuse.reuse('a') && scans === 1, `scans ${scans}`);
@@ -56,17 +40,6 @@ try {
   check('G2 parallel reuse validates every hit with one scan', allReusable(['ok', 'ok'], measure) && pscans === 1, `scans ${pscans}`);
   check('G2 parallel reuse refuses stale or missing sets (fail closed)', !allReusable(['ok', 'other'], measure) && !allReusable(['ok', null], measure) && pscans === 2, `scans ${pscans}`);
 
-  // S1: check 1 already passed on the current content, check 2 has no cached result. Check 1 is reused;
-  // only the missing check 2 runs. (The lead's regression: all-or-nothing reuse reran both.)
-  // S2: the worker ran check 1, then committed again, then ran check 2. The later commit left check 1's
-  // fingerprint stale so it reruns, while check 2 stays fresh and is reused.
-  // S3: the worker's own run of check 1 failed. A failing run is never reused, so the gate reruns it and
-  // it now passes.
-  // S4: check 1 has no cached result and, when it runs, mutates the content under test. The cached check 2
-  // was fingerprinted before that change, so it must not be reused. A fix turn commits the new file,
-  // then the final gate rechecks the resulting clean tree.
-  // S5: check 1 runs first and fails; the sequential gate stops. Check 2 (cached green) must not be
-  // accepted as reused and check 3 (never cached) must not run: neither may appear as a gate row.
   const [r1, r2, r3, r4, r5] = await pool(4, [
     () => lane('fresh', ['commit:1+run:1'], [counter(1), counter(2)]),
     () => lane('stale', ['commit:1+run:1+commit:2+run:2+ok'], [counter(1), counter(2)]),
@@ -101,11 +74,5 @@ try {
   check('S5 the later cached and uncached lines are neither accepted nor executed after the first failure', r5.runs(2) === 1 && r5.runs(3) === 0 && later.length === 0 && !anyReused,
     `count2 ${r5.runs(2)} count3 ${r5.runs(3)} laterRows ${later.length} reused ${anyReused} gates ${JSON.stringify(r5.gates.map((g) => ['..' + g.gate.slice(-8), !!g.reused, g.ok]))}`);
 } finally {
-  for (const l of results) console.log(l);
-  fails = results.filter((l) => l.startsWith('FAIL')).length;
-  console.log(`\n${results.length - fails}/${results.length} passed`);
-  const target = path.resolve(tmp), base = fs.realpathSync(os.tmpdir()) + path.sep;
-  if (!target.startsWith(base)) throw Error('unsafe cleanup path');
-  fs.rmSync(target, { recursive: true, force: true });
+  finish(results, tmp);
 }
-process.exit(fails ? 1 : 0);

@@ -1,26 +1,16 @@
-// Contract check for the per-lane core tool profile selection. It proves that `ca init` writes the
-// opt-in TOOL_PROFILE header, that a core brief produces the real prompt denies, that an explicit
-// environment value (including an empty one) overrides the brief, that legacy briefs keep the old
-// full behaviour, and that the choice never leaks across lanes or into the environment or global
-// config. The pure parts drive the selector and Server directly against a mocked fetch; the last part
-// runs a real lane against the shared fake CodeArts server, whose /experimental/tool/ids route backs
-// the documented private-server API.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as T from '../runner/toolprofile.mjs';
 import { Server } from '../runner/server.mjs';
 import { runnerSource } from './lib/runner-src.mjs';
+import { CA, ROOT } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
 const throws = (fn) => { try { fn(); return false; } catch { return true; } };
 
-// ---- 1. the pure selector: brief header, environment override, legacy default, rejects unknown ----
 check('selectToolProfile exists', typeof T.selectToolProfile === 'function');
 check('a core header selects core', T.selectToolProfile('Goal\nTOOL_PROFILE: core\n1. Work', undefined) === 'core');
 check('a full header selects full', T.selectToolProfile('TOOL_PROFILE: full', undefined) === 'full' && T.selectToolProfile('TOOL_PROFILE: FULL', undefined) === 'full');
@@ -30,7 +20,6 @@ check('an explicit empty environment retains full compatibility', T.selectToolPr
 check('an unknown brief header is rejected visibly', throws(() => T.selectToolProfile('TOOL_PROFILE: bogus', undefined)));
 check('an unknown environment value is rejected visibly', throws(() => T.selectToolProfile('Goal', 'bogus')));
 
-// ---- 2. ca_init writes the opt-in header to newly scaffolded coding briefs ----
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-briefprofile-')));
 const repo = path.join(tmp, 'repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: repo });
@@ -43,7 +32,6 @@ check('the generated brief carries the opt-in TOOL_PROFILE header', /^\s*TOOL_PR
 check('a freshly scaffolded coding brief selects core', T.selectToolProfile(generated, undefined) === 'core');
 check('CA_TOOL_PROFILE=full overrides the generated brief', T.selectToolProfile(generated, 'full') === 'full');
 
-// ---- 3. a core brief produces the real prompt denies (mocked fetch, Server a lane builds) ----
 const ORIGINAL_FETCH = globalThis.fetch;
 const DEFAULT_IDS = ['bash', 'read', 'glob', 'grep', 'edit', 'write', 'apply_patch', 'question', 'task', 'skill', 'webfetch'];
 const mock = () => {
@@ -77,7 +65,6 @@ try {
   check('selecting a profile does not change process.env.CA_TOOL_PROFILE', process.env.CA_TOOL_PROFILE === envBefore);
 } catch (e) { globalThis.fetch = ORIGINAL_FETCH; check('core brief prompt denies', false, String((e && e.stack) || e)); }
 
-// ---- 4. no cross-lane leakage: a full lane and a core lane are independent servers ----
 try {
   const full = probe(T.selectToolProfile('Goal with no header', undefined));
   const core = probe(T.selectToolProfile('TOOL_PROFILE: core', undefined));
@@ -94,10 +81,8 @@ try {
   check('only the core lane fetched the tool ids (no cross-lane state)', calls.ids === 1, `ids ${calls.ids}`);
 } catch (e) { globalThis.fetch = ORIGINAL_FETCH; check('no cross-lane leakage', false, String((e && e.stack) || e)); }
 
-// ---- 5. nothing writes CA_TOOL_PROFILE into the environment, so a lane cannot leak it globally ----
 check('no runner code assigns process.env.CA_TOOL_PROFILE', !/process\.env\.CA_TOOL_PROFILE\s*=/.test(runnerSource()));
 
-// ---- 6. end to end: a real core-brief lane runs against the fake server's tool-ids route ----
 try {
   const erepo = path.join(tmp, 'e2e'); fs.mkdirSync(path.join(erepo, 'tasks'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(erepo, 'serve'));
@@ -105,8 +90,6 @@ try {
   fs.writeFileSync(path.join(erepo, '.gitignore'), 'fake-*.log\n');
   spawnSync('git', ['init', '-q'], { cwd: erepo });
   spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: erepo });
-  // Keep the real ca_init header (the opt-in) with a lane-ready body: the template's placeholder steps
-  // and CHECK lines would be refused or would run literally.
   const header = (generated.match(/^\s*TOOL_PROFILE:.*$/m) || [])[0] || 'TOOL_PROFILE: core';
   fs.writeFileSync(path.join(erepo, 'tasks', 'work.md'), `You are working in a git repo (current directory).\n${header}\n1. Write out.txt. Commit.\nCHECK: node -e 0\n`);
   const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });

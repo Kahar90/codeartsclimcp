@@ -1,20 +1,13 @@
-// Contract check: every unattended subprocess launch in runner/ca.mjs hides its console window on
 // Windows (windowsHide: true), so background lanes never pop empty console windows; the intentional
-// interactive launches (ca attach, the dashboard "Open TUI") stay visible. The check instruments
-// node:child_process (syncBuiltinESMExports) and runs the REAL launch statements extracted from the
-// runner through the instrumented functions, so it asserts the production options, not a copy.
-// Nothing here starts CodeArts, touches credentials, the network or a paid model.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { CA, ROOT } from './lib/fakelane.mjs';
+
 const src = [CA, ...['common', 'server', 'lane', 'commands', 'engineer', 'plan', 'dash-server'].map((m) => path.join(ROOT, 'runner', `${m}.mjs`)).filter((f) => fs.existsSync(f))].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
 
-// ---- instrument node:child_process: record every launch and its options, spawn nothing ----
 const calls = [];
 const rec = (fn) => (file, argv, opts, ...rest) => {
   const options = [opts, ...rest].find((o) => o && typeof o === 'object' && !Array.isArray(o)) || {};
@@ -30,7 +23,6 @@ syncBuiltinESMExports();
 const stub = { spawn: cp.spawn, spawnSync: cp.spawnSync, execFileSync: cp.execFileSync, execSync: cp.execSync };
 const last = (fn, match) => [...calls].reverse().find((c) => c.fn === fn && (!match || match(c)));
 
-// ---- extract a real statement from the runner source and run it against the instrumented calls ----
 const balanced = (start, open, close) => {
   let depth = 0;
   for (let i = start; i < src.length; i++) { const c = src[i]; if (c === open) depth++; else if (c === close && --depth === 0) return src.slice(start, i + 1); }
@@ -51,7 +43,6 @@ const evalExpr = (expr, scope) => { const keys = Object.keys(scope); return new 
 const runCall = (expr, scope, thisArg) => { const keys = Object.keys(scope); const fn = new Function(...keys, `return (${expr});`); return thisArg ? fn.call(thisArg, ...keys.map((k) => scope[k])) : fn(...keys.map((k) => scope[k])); };
 const run = (name, fn) => { try { return fn(); } catch (e) { check(name, false, e.message); return null; } };
 
-// 0. positive control: an already-correct launch must be detected as hidden (proves the harness works)
 run('control: runCheck launch is detected as hidden', () => {
   calls.length = 0;
   evalExpr(callExpr(`const ch = spawn(checkShell()`, 'spawn'), { spawn: stub.spawn, repo: '/repo', id: 'x', cmd: 'true', checkShell: () => 'bash', checkEnv: () => ({}) });
@@ -59,7 +50,6 @@ run('control: runCheck launch is detected as hidden', () => {
   check('control: runCheck launch is detected as hidden', !!c && c.options.windowsHide === true, JSON.stringify(c && c.options));
 });
 
-// 1. the git helper (syncCommits polls it every 5000 ms in lane supervision)
 run('git helper hides its window', () => {
   calls.length = 0;
   const gitFn = evalExpr(arrowExpr('const git = '), { spawnSync: stub.spawnSync });
@@ -87,7 +77,6 @@ run('taskkill cleanup hides its window', () => {
   check('taskkill cleanup keeps stdio and /PID /T /F', !!c && c.options.stdio === 'ignore' && Array.isArray(c.argv) && c.argv.join(' ') === '/PID 4242 /T /F', JSON.stringify(c && c.argv));
 });
 
-// 4. the private codearts serve spawn
 run('codearts serve spawn hides its window', () => {
   calls.length = 0;
   runCall(callExpr('this.child = spawn', 'spawn'), { spawn: stub.spawn, EXE: 'codearts', childEnv: {}, out: 1 }, { cwd: '/repo', port: 1234, pw: 'secret' });
@@ -96,7 +85,6 @@ run('codearts serve spawn hides its window', () => {
   check('codearts serve spawn keeps stdio, cwd and args', !!c && Array.isArray(c.options.stdio) && c.options.stdio[0] === 'ignore' && c.options.cwd === '/repo' && Array.isArray(c.argv) && c.argv.includes('serve') && c.argv.includes('--print-logs'), JSON.stringify(c && c.argv));
 });
 
-// 5. the folder trust helper (node scripts/trust.mjs)
 run('folder trust helper hides its window', () => {
   calls.length = 0;
   evalExpr(callExpr('const tr = spawnSync(process.execPath,', 'spawnSync'), { spawnSync: stub.spawnSync, process: { execPath: 'node' }, path, SKILL: '/skill', repo: '/repo' });
@@ -105,7 +93,6 @@ run('folder trust helper hides its window', () => {
   check('folder trust helper still calls scripts/trust.mjs with the repo', !!c && Array.isArray(c.argv) && /scripts[\\/]trust\.mjs$/.test(c.argv[0]) && c.argv[1] === '/repo', JSON.stringify(c && c.argv));
 });
 
-// 6. the doctor git --version probe
 run('doctor git version hides its window', () => {
   calls.length = 0;
   evalExpr(callExpr(`const g = spawnSync('git', ['--version']`, 'spawnSync'), { spawnSync: stub.spawnSync });
@@ -113,7 +100,6 @@ run('doctor git version hides its window', () => {
   check('doctor git version hides its window', !!c && c.file === 'git' && c.options.windowsHide === true && c.options.encoding === 'utf8', JSON.stringify(c && c.options));
 });
 
-// 7. the intentional interactive launches must stay visible (attach behavior preserved)
 run('ca attach stays interactive in the caller terminal', () => {
   calls.length = 0;
   evalExpr(callExpr(`spawnSync(EXE, ['attach'`, 'spawnSync'), { spawnSync: stub.spawnSync, EXE: 'codearts', caEnv: () => ({}), sid: 'ses', s: { server: { url: 'http://127.0.0.1:1', pw: 'pw' }, activeSession: 'ses' } });
@@ -129,7 +115,6 @@ run('dashboard Open TUI keeps a visible console window', () => {
 
 // 8. catch-all: no spawn/spawnSync/execFileSync site in the runner may omit windowsHide, except the
 // two intentional interactive windows (ca attach, the dashboard Open TUI). Keeps a future launch from
-// silently reintroducing the empty-window bug.
 run('no unattended launch is left unhidden', () => {
   const bad = [];
   for (const name of ['spawn', 'spawnSync', 'execFileSync', 'execSync']) {
@@ -146,7 +131,6 @@ run('no unattended launch is left unhidden', () => {
   check('no unattended launch is left unhidden', bad.length === 0, bad.join(' | '));
 });
 
-// restore the real functions before this process exits
 cp.spawn = orig.spawn; cp.spawnSync = orig.spawnSync; cp.execFileSync = orig.execFileSync; cp.execSync = orig.execSync; syncBuiltinESMExports();
 
 console.log(results.join('\n'));

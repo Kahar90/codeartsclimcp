@@ -1,21 +1,17 @@
-// End-to-end check for the Delete controls on both browser pages: starts `ca dash` on a free port and
-// drives /?demo=1 and /office?demo=1 in headless Chrome over CDP. Every delete goes through the real
-// Delete button; the confirm dialog is stubbed in the page.
-// Usage: node checks/removeui.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP removeui: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -39,15 +35,12 @@ try {
   const size = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const js = (expr) => ev(expr); // readability alias
   const clickSel = async (sel) => {
-    // Scroll the target into view first; a target counts as ready only when the topmost element at its
-    // centre is itself (else a sticky bar or an overlay would swallow the click).
     const c = await ev(`(function(){const el=document.querySelector('${sel}');if(!el)return null;const r=el.getBoundingClientRect();const cx=r.left+r.width/2,cy=r.top+r.height/2;const over=(cx>=0&&cy>=0&&cx<=innerWidth&&cy<=innerHeight)?document.elementFromPoint(cx,cy):null;const clear=!!over&&(over===el||el.contains(over));if(!clear)el.scrollIntoView({block:'center',inline:'center'});const r2=el.getBoundingClientRect();return {x:r2.left+r2.width/2,y:r2.top+r2.height/2};})()`);
     if (!c) return false; await click(c.x, c.y); return true;
   };
   await send('Runtime.enable');
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
-  // ---------- Lanes dashboard: Delete on a lane card and on every plan in the rail ----------
   await size(1280, 800);
   await send('Page.navigate', { url: base + '/?demo=1#/plan/office-polish' }); await wait(1600);
   await ev('window.confirm = () => true');
@@ -78,7 +71,6 @@ try {
   check('cancelling the confirm keeps the lane and deletes nothing', c0 === true && c1.still === true && Array.isArray(c1.removed) && c1.removed.length === 0, JSON.stringify({ c0, ...c1 }));
   await shot('removeui-4-lane-cancelled');
 
-  // ---------- Office view: Delete from the plan menu and from the lane window ----------
   await size(1280, 800);
   await send('Page.navigate', { url: base + '/office?demo=1&still=1' }); await wait(2000);
   await ev('window.confirm = () => true');

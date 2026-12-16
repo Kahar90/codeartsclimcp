@@ -1,20 +1,17 @@
-// End-to-end check for the Office view glance: starts `ca dash` on a free port, drives /office in
-// headless Chrome over CDP, and asserts the sign, the tab title and favicon for every glance state.
-// Usage: node checks/glanceoffice.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP glance: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -39,12 +36,10 @@ try {
   const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, `${name}.png`), Buffer.from(r.result.data, 'base64')); };
   const size = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await send('Runtime.enable');
-  // Pin motion on so the check is deterministic; reduced motion is a separate concern.
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
   const glance = () => ev('window.__office && window.__office.glance()');
   const glanceReady = async () => { let v; for (let i = 0; i < 12; i++) { v = await glance(); if (v && v.state) return v; await wait(400); } return v; };
-  // The sign must not cover any visible station nameplate button.
   const overlap = () => ev(`(function(){
     var sign = document.getElementById("glanceSign");
     if (!sign || sign.hidden) return { ok: false, why: "sign hidden" };
@@ -77,7 +72,6 @@ try {
     await shot(`glance-${c.state}`);
   }
 
-  // A 390 px wide phone shot of the needs state.
   await size(390, 844); await wait(500);
   await send('Page.navigate', { url: base + '/office?demo=needs&still=1' }); await wait(1800);
   const gn = await glanceReady();

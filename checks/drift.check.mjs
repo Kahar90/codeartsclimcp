@@ -1,18 +1,13 @@
-// Contract check for stale "Needs you" items (drift): rows show their age, finished lanes that need you for
-// longer than 2 days sit in a collapsed "Older than 2 days" group with one "Mark all handled" button, and the
-// same is available as `ca ack --stale [--older-than 48h] [--dry-run] --note t` and MCP ca_ack {stale:true}.
-// Private registry with fake lanes; headless Chrome drives the real dashboard (skips without Chrome).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
+const { results, check } = checks(240);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const H = 3600e3, t = Date.now();
@@ -34,7 +29,6 @@ function setup() {
 }
 const bucketOf = (env) => { const r = spawnSync(process.execPath, [CA, 'status', '--json', '--all'], { env, encoding: 'utf8' }); let a = []; try { a = JSON.parse(r.stdout); } catch {} return Object.fromEntries(a.map((l) => [l.id.replace('drift-repo--', ''), l.bucket])); };
 
-// ---- CLI ----
 {
   const { tmp, env } = setup();
   const ca = (args) => spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000 });
@@ -56,7 +50,6 @@ const bucketOf = (env) => { const r = spawnSync(process.execPath, [CA, 'status',
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-// ---- MCP ----
 {
   const { tmp, env } = setup();
   const srv = spawn(process.execPath, [CA, 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -76,7 +69,6 @@ const bucketOf = (env) => { const r = spawnSync(process.execPath, [CA, 'status',
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-// ---- dashboard ----
 const chromePath = findChrome();
 if (!chromePath) results.push('PASS SKIP dashboard part: no Chrome found (set CHROME_PATH)');
 else {

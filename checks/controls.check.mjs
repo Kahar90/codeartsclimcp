@@ -1,24 +1,18 @@
-// Contract check for token counters (per agent, per lane, per plan) and lane controls from the dashboard
-// (kick: retry turn / fresh session / restart server / retry now; resume: continue a paused, failed or DEAD lane).
-// Fake lanes in a private registry; never starts CodeArts (CA_RESUME_DRY=1, CODEARTS_EXE points nowhere).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-controls-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-controls-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_RESUME_DRY: '1', CODEARTS_EXE: path.join(tmp, process.platform === 'win32' ? 'no-codearts.exe' : 'no-codearts') };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const has = (arr, ...xs) => Array.isArray(arr) && xs.every((x) => arr.includes(x));
 
-// ---------- pure modules ----------
 let T = null, C = null;
 try { T = await import(pathToFileURL(path.join(ROOT, 'runner', 'tokens.mjs')).href); } catch (e) { check('runner/tokens.mjs loads', false, e.message); }
 try { C = await import(pathToFileURL(path.join(ROOT, 'runner', 'controls.mjs')).href); } catch (e) { check('runner/controls.mjs loads', false, e.message); }
@@ -73,7 +67,6 @@ if (C && C.laneKind) {
   check('laneKind: KIND line and plan override win', K('office-crowd', 'KIND: docs\n1. sprites') === 'docs' && K('controls', '', [], 'art') === 'art');
 } else check('controls.mjs exports laneKind', false);
 
-// ---------- fake lanes ----------
 const repo = path.join(tmp, 'demo-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: repo }); spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
 const sleeper = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 600000)'], { stdio: 'ignore' }); // a live "supervisor" pid
@@ -94,7 +87,6 @@ const deadDir = fake('dead', { pid: 999999, tokens: tk(10, 5) });
 const doneDir = fake('donelane', { ...fin, result: 'done', verdict: 'ready', exitCode: 0, tokens: tk(1, 1) });
 fake('legacy', { ...fin, result: 'done', verdict: 'ready', exitCode: 0, tokens: { input: 7, output: 3, reasoning: 0, cacheRead: 0, steps: 1 } }); // no tokensBy (old lane)
 
-// ---------- CLI ----------
 let r = ca(['status', '--json']); let st = []; try { st = JSON.parse(r.out); } catch {}
 const row = (t) => st.find((x) => x.task === t) || {};
 check('status --json tokens carry a total', row('live').tokens?.total === 6250, JSON.stringify(row('live').tokens));
@@ -123,7 +115,6 @@ const deadState = JSON.parse(fs.readFileSync(path.join(deadDir, 'state.json'), '
 check('resume on a DEAD lane marks it stopped first, then resumes', r.code === 0 && deadState.result === 'stopped' && /CA_RESUME/.test(r.out), `exit ${r.code} result ${deadState.result} ${r.err}`);
 fake('dead', { pid: 999999, tokens: tk(10, 5) }); // reset for the API part
 
-// ---------- plan + dashboard API ----------
 const plan = path.join(repo, 'tasks', 'plan.json');
 fs.writeFileSync(plan, JSON.stringify({ title: 'tok', lanes: [{ task: 'live' }, { task: 'paused' }, { task: 'dead' }], waves: [{ name: 'W1', lanes: ['live', 'paused', 'dead'] }] }));
 ca(['plan', plan]);
@@ -164,11 +155,9 @@ try {
   check('dashboard resume is logged as a plan decision', (pj.decisions || []).some((d) => /resum/i.test(d.text) && /paused/.test(d.text)), JSON.stringify(pj.decisions));
 } finally { await settle({ children: [dash, sleeper], code: 0 }); }
 
-// ---------- runner wiring (source level; a real lane proves the rest) ----------
 const src = runnerSource();
 check('runner imports tokens.mjs and controls.mjs', /from '\.\/tokens\.mjs'/.test(src) && /from '\.\/controls\.mjs'/.test(src));
 check('runner consumes the KICK file in the supervisor', /'KICK'/.test(src) && /kick/i.test(src));
-// Found on a real lane: resume after a stop ended at once because the old STOP file was still there.
 check('a new run clears the STOP file of the previous run', /rmSync\(path\.join\(dir, 'STOP'\)/.test(src));
 check('runner reads resume-note.txt on resume', /resume-note\.txt/.test(src));
 check('step-finish tokens are counted once per part', /step-finish/.test(src) && /counted|seenStep|stepSeen/.test(src));

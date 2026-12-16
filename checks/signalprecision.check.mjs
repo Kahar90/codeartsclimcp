@@ -1,22 +1,14 @@
-// Contract check: the classifier tells a builder's narration from a failed tool's diagnostics with an
-// explicit `source`, so a resolved-error summary or an expected application assertion never raises a
-// false env blocker, while a genuine environment failure still reaches the lead.
-// Pure asserts for runner/signals.mjs plus an end-to-end run against the fake CodeArts server that
-// exercises the lane.mjs wiring of `source` (assistant text path and failed tool path).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { run as runP, pool } from './lib/pool.mjs';
 import { classifySignal } from '../runner/signals.mjs';
+import { CA, ROOT } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
 const sig = (text, source) => classifySignal({ text, source, agentRole: 'build' });
 
-// ---------- pure: assistant narration is a report, not an incident ----------
 assert.equal(sig('The build was unable to access the header, so I generated it.', 'assistant'), null);
 assert.equal(sig('The earlier Permission denied was a stale lock; I removed it.', 'assistant'), null);
 assert.equal(sig('I removed the stale lock but git commit still failed: Permission denied', 'assistant')?.kind, 'env');
@@ -31,7 +23,6 @@ assert.equal(sig("I'm stuck: the toolchain is not installed", 'assistant')?.kind
 assert.equal(sig('Should I use a different API?', 'assistant')?.kind, 'decision');
 assert.equal(sig('Please confirm the target branch before I push.', 'assistant')?.kind, 'decision');
 
-// ---------- pure: failed tool diagnostics distinguish noise from a broken machine ----------
 assert.equal(sig("FAIL generated data is saved: ENOENT: no such file or directory, open '/tmp/generated.json'", 'tool'), null, 'a failed application assertion is not a broken machine');
 assert.equal(sig("PASS handles Permission denied correctly\nFAIL expected 2 but got 1", 'tool'), null, 'passing negative-test descriptions do not turn an ordinary failure into an environment incident');
 assert.equal(sig('FAIL works without the cache\nok 3 - loads from disk\nnot ok 4 - falls back to the network', 'tool'), null, 'assertion lines with no environment failure are ordinary results');
@@ -41,7 +32,6 @@ assert.equal(sig('fatal: Unable to create .git/index.lock: Permission denied', '
 assert.equal(sig("fatal: unable to access 'https://example.com/x.git/': SSL certificate problem: unable to get local issuer certificate", 'tool')?.kind, 'env', 'a git certificate failure remains actionable');
 assert.equal(sig("fatal: unable to access 'https://example.com/x.git/': The requested URL returned error: 403", 'tool')?.kind, 'env', 'a git authentication failure remains actionable');
 
-// ---------- pure: untyped classifier keeps its legacy behaviour ----------
 assert.equal(sig('fatal: Unable to create .git/index.lock: Permission denied')?.kind, 'env', 'untyped legacy env detection is preserved');
 assert.equal(sig("Error: Cannot find module 'left-pad'")?.kind, 'env', 'untyped legacy missing module is preserved');
 assert.equal(sig('Should I use SQLite or Postgres for storage?')?.kind, 'decision', 'untyped legacy decision detection is preserved');
@@ -49,7 +39,6 @@ assert.equal(sig('TypeError: fetch failed\n  cause: ECONNRESET'), null, 'untyped
 
 console.log('PASS expected test failures and resolved narration do not hide genuine incidents');
 
-// ---------- end-to-end: the lane wires `source` to the classifier ----------
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-signalprecision-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
@@ -75,8 +64,6 @@ const results = [];
 const chkOf = (local) => (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
 try {
   const pooled = await pool(4, [
-    // A builder reply that narrates a resolved error must not raise a blocker: the assistant text path
-    // in lane.mjs must classify it with source 'assistant'.
     async () => {
       const local = []; const chk = chkOf(local);
       const aRepo = makeRepo('narration', ['decide:Fixed persistence: loading now distinguishes missing optional data (ENOENT) from read errors.+commit:1+wait:1000', 'ok']);
@@ -89,8 +76,6 @@ try {
       chk('no blocker is recorded for a resolved-error summary', (state(aRepo)?.blocker ?? null) === null);
       return local;
     },
-    // A failed tool whose output is an expected application assertion must not raise an env blocker: the
-    // failed tool path in lane.mjs must classify it with source 'tool'.
     async () => {
       const local = []; const chk = chkOf(local);
       const nRepo = makeRepo('assertnoise', ['toolerr:FAIL generated data is saved: ENOENT: no such file or directory, open /tmp/generated.json+commit:1+wait:1000', 'ok']);
@@ -102,8 +87,6 @@ try {
       chk('an expected application assertion must not raise an env blocker', /CA_BLOCKED/.test(r.stdout) === false);
       return local;
     },
-    // A builder's final reply can carry a raw commit/environment failure even when the failed tool event
-    // never reached the runner: the assistant text path must still raise the env blocker.
     async () => {
       const local = []; const chk = chkOf(local);
       const wRepo = makeRepo('rawdiag', ['decide:fatal: Unable to create .git/index.lock: Permission denied+commit:1+wait:4000', 'ok']);
@@ -120,7 +103,6 @@ try {
       chk(`raw-diagnostic lane finishes after ack (exit ${r.status}): ${r.stdout.slice(0, 300)}`, r.status === 0);
       return local;
     },
-    // A genuine environment failure in a failed tool still blocks: the wiring must not mute real incidents.
     async () => {
       const local = []; const chk = chkOf(local);
       const gRepo = makeRepo('genuine', ['toolerr:fatal: Unable to create .git/index.lock: Permission denied+commit:1+wait:4000', 'ok']);

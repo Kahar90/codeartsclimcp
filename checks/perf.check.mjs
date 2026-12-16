@@ -1,19 +1,15 @@
-// Contract check for dashboard poll cost (fake lanes, never starts CodeArts). Both pages poll
-// /api/plans and /api/lanes every 2 s, so these must stay cheap as plans and lanes pile up:
-// 8 plans x 10 lanes plus 20 loose lanes, median answer time per route under a budget.
 // run-checks: solo (a timing budget: tools/run-checks.mjs runs it alone, not beside other checks)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const BUDGET = Number(process.env.PERF_BUDGET_MS || 60);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-perf-'));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(path.join(reg, 'plans'), { recursive: true });
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const T = Date.now() - 3 * 3600e3;
 function lane(repo, task, i, running) {
   const dir = path.join(repo, 'tasks', `${task}.lane`); fs.mkdirSync(dir, { recursive: true });
@@ -55,7 +51,6 @@ try {
     const med = ms.sort((a, b) => a - b)[4];
     check(`${r} median under ${BUDGET} ms`, med < BUDGET, `${Math.round(med)} ms`);
   }
-  // A lane that changes must show up on the next poll (no stale cache).
   const st = path.join(tmp, 'proj0', 'tasks', 't0.lane', 'state.json');
   const s = JSON.parse(fs.readFileSync(st, 'utf8')); s.activity = 'changed by the check'; s.lastEventAt = Date.now() + 1000;
   fs.writeFileSync(st, JSON.stringify(s)); const f = new Date(Date.now() + 2000); fs.utimesSync(st, f, f);

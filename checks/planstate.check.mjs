@@ -1,17 +1,12 @@
-// Contract check for plan state (fake lanes, never starts CodeArts): the plan badge comes from real lane state,
-// not only the hand-written status; `ca plan close` drops never-started lanes; `ca plan rm` unregisters.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-planstate-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-planstate-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 
 const repo = path.join(tmp, 'sbx'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 const t = Date.now() - 3 * 3600e3;

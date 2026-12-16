@@ -1,13 +1,3 @@
-// Contract check for the ordering between the git clean gate and the strict numbered-step proof.
-// The runner's own recovery paths (write probe, refused-commit fallback and ordinary uncommitted
-// handling) must run before the strict completion proof decides a numbered step lacks a commit, so a
-// completed step the sandbox refused to commit is recovered instead of reported as missing. A genuinely
-// missing step is still refused before the checks or the final review can accept the lane.
-// A CHECK line that writes the working tree or moves HEAD must not slip past the proof either: the
-// runner revalidates the tree and HEAD after the checks run, discards the now-stale final review and
-// requires a commit through the bounded fix path, so a check that keeps changing the work exhausts
-// instead of reporting done.
-// Temp repos and the fake worker only: no CodeArts server is ever started.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,8 +20,6 @@ const git = (repo, ...args) => {
   const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@local', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
 };
-// A lane repo with its fake worker: `turns` is fake-script.json; `refused` makes the worker's final reply
-// the sandbox commit refusal. The runner adds the lane-ignore .gitignore on its own.
 const makeRepo = (name, { turns = ['ok'], refusedCommit = false, check = 'node -e 0', files = {} } = {}) => {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   const fake = refusedCommit ? fakeSrc.replace("answer(sid, 'done'); setTimeout", `answer(sid, ${JSON.stringify(refused)}); setTimeout`) : fakeSrc;
@@ -53,7 +41,6 @@ const repoHead = (repo) => String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd:
 const porcelain = (repo) => String(spawnSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout || '').trim();
 try {
   const pooled = await pool(4, [
-    // ---------- recovery: a refused commit with dirty completed work is committed by the runner ----------
     async () => {
       const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
       const repo = makeRepo('recover', { refusedCommit: true, turns: ['write:page1.html=<p>thing 1</p>+wait:1'] });
@@ -64,7 +51,6 @@ try {
       chk('recovery: commit-fallback interruption recorded', !!s && s.interruptions.some((i) => i.kind === 'commit-fallback'), JSON.stringify(s && s.interruptions));
       return local;
     },
-    // ---------- ordinary dirty work: the continuation commit path, never a fallback or a refusal ----------
     async () => {
       const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
       const repo = makeRepo('ordinary', { turns: ['write:page1.html=<p>thing 1</p>+wait:1', 'commit:1'] });
@@ -75,7 +61,6 @@ try {
       chk('ordinary dirty: the work ends committed as step 1', subjects(repo).some((x) => /^step 1:/.test(x)), JSON.stringify(subjects(repo)));
       return local;
     },
-    // ---------- clean zero-commit incomplete lane: still needs review, no faked commit ----------
     async () => {
       const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
       const repo = makeRepo('cleanblank', { turns: ['ok'] });
@@ -85,7 +70,6 @@ try {
       chk('clean blank: no step commit was manufactured', !subjects(repo).some((x) => /^step 1:/.test(x)), JSON.stringify(subjects(repo)));
       return local;
     },
-    // ---------- a CHECK that writes tracked source after it passed: the stale review is discarded and the work must be committed ----------
     async () => {
       const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
       const mutate = "const fs=require('fs');fs.writeFileSync('page1.html','<p>thing 1</p>\\n<p>checked</p>\\n');\n";
@@ -98,7 +82,6 @@ try {
       chk('mutating check: the final review covers the final HEAD', !!finalTo && finalTo === repoHead(repo), JSON.stringify(s && { head: repoHead(repo), lastTo: finalTo, rounds: (s.reviewRounds || []).length }));
       return local;
     },
-    // ---------- a CHECK that keeps rewriting tracked source must exhaust boundedly, never report done ----------
     async () => {
       const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
       const mutate = "const fs=require('fs');fs.appendFileSync('page1.html','mutation ' + Date.now() + '-' + Math.random() + '\\n');\n";
@@ -107,8 +90,6 @@ try {
       chk('repeatedly mutating check: the lane does not report done', r.status !== 0 && s?.result !== 'done', `exit ${r.status} ${JSON.stringify(s && { result: s.result, reason: s.reason })}`);
       chk('repeatedly mutating check: it fails after the bounded fix rounds', r.status === 1, `exit ${r.status} ${s && s.reason}`);
       chk('repeatedly mutating check: the reason names the changed work', !!s && /checks changed the work/.test(s.reason || ''), s && s.reason);
-      // The finish must read as a problem a human acts on, the same defect pattern fixed for incomplete
-      // steps: a canonical result the dashboard classifies as attention, never an idle "unknown" result.
       const outcome = s ? laneOutcome({ s, health: '' }) : null;
       chk('repeatedly mutating check: the finish is canonical and needs attention', outcome?.key === 'checks failing' && outcome?.attention === true && !!outcome?.glyph, JSON.stringify(outcome && { key: outcome.key, attention: outcome.attention, glyph: outcome.glyph }));
       const bucket = s ? laneBucket({ s, alive: false, health: '' }) : null;
@@ -117,7 +98,6 @@ try {
     },
   ]);
   for (const local of pooled) results.push(...local);
-  // ---------- strict guard: positional fallback is never read as completing a step ----------
   check('strict guard: an unrelated wip commit does not complete a step', JSON.stringify(Signals.uncommittedSteps([{ n: 1 }, { n: 2 }], [{ subject: 'wip: scratch work' }])) === '[1,2]');
   check('strict guard: a wip subject mentioning "step N" does not complete the step', JSON.stringify(Signals.uncommittedSteps([{ n: 1 }, { n: 2 }], [{ subject: 'wip: step 2 draft' }])) === '[1,2]');
   check('strict guard: an explicit step commit completes exactly that step', JSON.stringify(Signals.uncommittedSteps([{ n: 1 }, { n: 2 }], [{ subject: 'step 1: thing 1' }])) === '[2]');

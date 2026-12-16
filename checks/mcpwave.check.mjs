@@ -1,15 +1,9 @@
-// Contract check for the MCP fixes: ca_wait treats exit 3 (keys) and 5 (paused) as results with a next step,
-// ca_plan_close / ca_plan_list / ca_gc tools, serverInfo.version from package.json, readOnlyHint annotations,
-// and a brief template whose prose never starts a line with "CHECK:". Private registry, fake lanes, no CodeArts.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-mcpwave-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-mcpwave-', false);
 const repo = path.join(tmp, 'wave-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: repo }); spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
 const t = Date.now();
@@ -25,7 +19,7 @@ fs.writeFileSync(planFile, JSON.stringify({ title: 'Wave plan', status: 'running
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 spawnSync(process.execPath, [CA, 'plan', planFile], { env, encoding: 'utf8', timeout: 30000 });
 
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+const { results, check } = checks(220);
 const srv = spawn(process.execPath, [CA, 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
 let buf = ''; const waiters = new Map();
 srv.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; let m; try { m = JSON.parse(line); } catch { continue; } if (m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });
@@ -68,7 +62,6 @@ try {
 } catch (e) { check('check script ran', false, String(e && e.stack || e)); }
 clearTimeout(kill); srv.stdin.end(); try { srv.kill(); } catch {}
 
-// brief template: prose must never put CHECK: at the start of a line (a rewrapped line becomes a check)
 const tpl = fs.readFileSync(path.join(ROOT, 'templates', 'brief.md'), 'utf8');
 const checkLines = tpl.split(/\r?\n/).filter((l) => /^\s*CHECK:/.test(l));
 check('template: every CHECK: line is a placeholder command line', checkLines.length >= 1 && checkLines.every((l) => /^CHECK: <[^>]+>\s*$/.test(l)), checkLines.join(' | '));

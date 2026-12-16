@@ -1,25 +1,19 @@
-// Office view on live data (a private registry with fake running lanes, not ?demo): every robot is
-// clickable and opens its own lane, including the hot desks (lanes 4 to 8). Regression: every click
-// area was 0 x 0 on live dashboards because it copied the sprite's size while the sprite was hidden.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
 import { settleAnims } from './lib/settle.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT, sandbox } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP officeclick: no Chrome found (set CHROME_PATH)'); process.exit(0); }
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-// six finished lanes that never change (like a real Control room): four take the main stations, the rest sit at hot desks
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-officeclick-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
+const { tmp, reg, settings } = sandbox('ca-officeclick-', false);
 const repo = path.join(tmp, 'click-repo'); const t = Date.now();
 const ids = [];
 ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'].forEach((task, i) => {
@@ -54,7 +48,6 @@ try {
   check('every visible robot click area has a real size (not 0 x 0)', hits.length > 0 && hits.every((h) => h.w > 20 && h.h > 20), JSON.stringify(hits.map((h) => `${h.w}x${h.h}`)));
   const main = await ev(`[...document.querySelectorAll('#sprites .hit')].filter((h) => h.style.display !== 'none' && !h.dataset.lane).map((h) => { const r = h.getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); })`);
   check('main station click areas have a real size too', Array.isArray(main) && main.length >= 1 && main.every((s) => !/^0x|x0$/.test(s)), JSON.stringify(main));
-  // click where a person clicks: on the robot itself, just above its hot-desk nameplate
   const robots = await ev(`[...document.querySelectorAll('.plate.compact')].filter((p) => p.style.display !== 'none').map((p) => { const r = p.getBoundingClientRect(); return { plate: p.id, x: Math.round(r.left + r.width / 2), y: Math.round(r.top - 40) }; })`) || [];
   check('every seated hot desk shows a nameplate', robots.length === hits.length, `${robots.length} plates, ${hits.length} lanes`);
   const opened = new Set();

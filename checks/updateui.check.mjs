@@ -1,21 +1,17 @@
-// End to end: the update pill on a real dashboard (not the ?update=demo fixture). A fake remote
-// serves a newer package.json and CHANGELOG.md; the install command is a no-op. Clicking the pill
-// and "Update now" must POST /api/update, show the restart state, survive the dashboard restarting
-// itself on the same port, reload, and then show no pill (the cache now says up to date).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP updateui: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const OUT = path.join(ROOT, 'checks', 'out', 'polish'); fs.mkdirSync(OUT, { recursive: true });
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const CUR = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -48,7 +44,6 @@ try {
   const click = async (sel) => { const r = await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`); if (!r) return false; for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: r.x, y: r.y, button: 'left', clickCount: 1 }); return true; };
   await send('Runtime.enable'); await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  // first GET /api/update has no cache yet: the dashboard checks the remote (stale-cache refresh)
   for (let i = 0; i < 40; i++) { await wait(250); try { const j = await (await fetch(`http://127.0.0.1:${dp}/api/update?refresh=1`)).json(); if (j && j.available) break; } catch {} }
   await send('Page.navigate', { url: `http://127.0.0.1:${dp}/office` });
   let pill = false; for (let i = 0; i < 40 && !pill; i++) { await wait(250); pill = await ev(`!!document.querySelector('.ca-update')`); }
@@ -63,7 +58,6 @@ try {
   const busy = await ev(`(document.querySelector('.ca-update-pop') || document.body).textContent`);
   check('Update now shows progress (Installing or Restarting)', /Installing|Restarting/i.test(busy), busy.slice(0, 160));
   await send('Page.captureScreenshot', { format: 'png' }).then((r) => r && r.data && fs.writeFileSync(path.join(OUT, 'update-restarting.png'), Buffer.from(r.data, 'base64')));
-  // the dashboard restarts on the same port; the page reloads by itself
   let back = null; for (let i = 0; i < 80; i++) { await wait(250); try { const j = await (await fetch(`http://127.0.0.1:${dp}/api/update`)).json(); if (j.pid && j.pid !== dash.pid) { back = j; break; } } catch {} }
   newPid = back && back.pid;
   check('the dashboard came back with a new process', !!back, JSON.stringify(back));

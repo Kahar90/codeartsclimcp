@@ -1,18 +1,12 @@
-// Contract check: ca wait never wakes the lead with a blocker the lead already answered. A ca steer
-// queued after the blocker, or a ca ack (BLOCKER_ACK), is consumed by the supervisor on its next tick;
-// until then state.json still carries the blocker, and a wait called right after the answer used to
-// return exit 11 with that same blocker. Fake lane with a live pid; never starts CodeArts.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-blockans-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { pathToFileURL } from 'node:url';
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-blockans-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const sleeper = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 600000)'], { stdio: 'ignore' });
 const repo = path.join(tmp, 'repo'); const dir = path.join(repo, 'tasks', 'b.lane'); fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(repo, 'tasks', 'b.md'), '1. a. Commit.\n');

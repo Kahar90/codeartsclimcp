@@ -1,27 +1,20 @@
-// Contract check for the lane status model: one status per lane, shown the same way in the CLI, the
-// MCP tools and both views. Unit-tests classifyCheck and laneOutcome, drives `ca status --json` and
-// `ca wait` on fake lanes, then checks the dashboard API and the demo badges in headless Chrome.
-// Usage: node checks/status.check.mjs [--unit] [outDir]   (--unit runs the pure and CLI parts only)
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
 const unitOnly = process.argv.includes('--unit');
 const outArg = process.argv.slice(2).find((a) => !a.startsWith('--'));
 const out = path.resolve(outArg || path.join(ROOT, 'checks', 'out'));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const report = () => { console.log(results.join('\n')); const bad = results.filter((r) => r.startsWith('FAIL')).length; console.log(bad ? `${bad} FAILED` : `all ${results.length} passed`); return bad; };
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- (a) pure module: classifyCheck + laneOutcome ----------
 let C = null;
 try { C = await import(pathToFileURL(path.join(ROOT, 'runner', 'controls.mjs')).href); } catch (e) { check('runner/controls.mjs loads', false, e.message); }
 if (C) {
@@ -54,9 +47,7 @@ if (C) {
   J('handled overrides a failed lane', lo({ s: { result: 'failed' }, handled: true, note: 'merged into main' }), 'handled', 'Merged', 'done');
 }
 
-// ---------- (b) fake lanes: ca status --json and ca wait ----------
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-status-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+const { tmp, reg, settings } = sandbox('ca-status-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
 const repo = path.join(tmp, 'status-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
@@ -97,7 +88,6 @@ if (unitOnly) {
   process.exit(bad ? 1 : 0);
 }
 
-// ---------- (c) dashboard API, then (d) demo badges in Chrome ----------
 let chrome = null;
 const dashPort = await freePort();
 const dash = spawn(process.execPath, [CA, 'dash', String(dashPort)], { stdio: 'ignore', env });
@@ -135,7 +125,6 @@ try {
     await send('Runtime.enable');
     await size(1280, 800);
 
-    // The Lanes demo carries one lane per new finish state; its detail badge is the lane status.
     const laneBadge = async (lid) => { await send('Page.navigate', { url: base + '/?demo=1#/lane/' + lid }); await wait(1400); return ev('(function(){var r=document.querySelector(".idrow .ca-badge");return r?r.textContent:null;})()'); };
     const du = await laneBadge('demo-repo--unverified');
     const df = await laneBadge('demo-repo--checks-failing');
@@ -146,7 +135,6 @@ try {
     check('Lanes demo: none of the three reads Failed', ![du, df, dm].includes('Failed'), JSON.stringify([du, df, dm]));
     await shot('status-lanes');
 
-    // The Office demo=status fixture carries the same three finish states; open each window badge.
     await send('Page.navigate', { url: base + '/office?demo=status&still=1' }); await wait(1800);
     const winBadge = async (lid) => { await ev(`window.__office.press(${JSON.stringify(lid)})`); await wait(400); return ev('(function(){var b=document.getElementById("winBadge");return b?b.textContent:null;})()'); };
     const ou = await winBadge('office-unverified');

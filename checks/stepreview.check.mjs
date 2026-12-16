@@ -1,22 +1,14 @@
-// Contract check for step reviews and the overlapped final review (runner/ca.mjs), end to end against
-// the fake CodeArts server (checks/lib/fake-codearts.cjs). Private registry and settings, no real CodeArts.
-//  - each new "step N:" commit gets a short read-only review (plan agent, review model) while the builder
-//    keeps working; a "STEP VERDICT: fix" reply reaches the builder as a steer that names the step
-//  - the final review starts right after the git clean gate and runs while the CHECK lines run
-//  - a failed CHECK aborts that (stale) final review; the review runs again after the fix round
-//  - STEP_REVIEW=0, a "STEP_REVIEW: off" brief line and NO_REVIEW=1 turn step reviews off
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-stepreview-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const base = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath,
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', RATE_BACKOFF_S: '1', LANE_TIMEOUT: '240',
   FAKE_STEP_GAP_MS: '7000', FAKE_REVIEW_MS: '2000' };
@@ -46,10 +38,6 @@ async function lane(name, { script, brief, review = REVIEWS, env = {} }) {
 }
 const brief2 = `Goal: two pages.\n1. Write page1.html. Commit.\n2. Write page2.html. Commit.\nCHECK: ${SLOW}\n`;
 
-// Each scenario builds its own repo folder (they may share the registry). The two step-review scenarios
-// (steps, slowstep) need the builder to stay busy so the runner's commit watcher can start (and cancel) a
-// step review; a 4-way overlap starves that watcher and no step review runs at all, so those two run alone
-// after the pool. The remaining scenarios do not depend on step reviews and overlap safely.
 const [coveredFinal, gatefail, envoff, briefoff, noreview] = await pool(4, [
   () => lane('coveredfinal', { script: ['steps:1', 'ok'], brief: '1. Write page1.html. Commit.\nCHECK: node -e 0\n', env: { FAKE_STEP_REVIEW_MS: '90000' } }),
   () => lane('gatefail', { script: ['steps:1', 'fix', 'ok'], brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${FIXED}\n`, review: [['STEP VERDICT', 'STEP VERDICT: ok'], ['VERDICT', '1. DONE\nVERDICT: ready']], env: { FAKE_REVIEW_MS: '4000' } }),
@@ -60,7 +48,6 @@ const [coveredFinal, gatefail, envoff, briefoff, noreview] = await pool(4, [
 const A = await lane('steps', { script: ['steps:1,2', 'ok'], brief: brief2 });
 const slowstep = await lane('slowstep', { script: ['steps:1,2', 'ok'], brief: brief2.replace(SLOW, 'node -e 0'), env: { FAKE_STEP_GAP_MS: '6000', FAKE_STEP_REVIEW_MS: '90000', STEP_REVIEW_GRACE_S: '3' } });
 
-// A: two steps, step 1 gets a fix finding, final review overlaps the slow check
 const stepPrompts = A.prompts.filter((p) => p.agent === 'plan' && /STEP VERDICT/.test(p.text));
 const finalPrompts = A.prompts.filter((p) => p.agent === 'plan' && !/STEP VERDICT/.test(p.text));
 const buildPrompts = A.prompts.filter((p) => p.agent !== 'plan');
@@ -85,18 +72,15 @@ check('summary has a "step reviews:" line with counts', /^step reviews: \d+ \(ok
 check('no review session was left busy: no plan-agent abort in the clean run', !A.aborts.some((a) => a.agent === 'plan'), JSON.stringify(A.aborts));
 check('step review prompts are not listed as TUI steers', !(A.st?.steers || []).some((s) => s.by === 'tui'), JSON.stringify((A.st?.steers || []).map((s) => s.by)));
 
-// A2: a slow step review is cancelled after the grace when the builder goes idle; the lane does not wait for it
 check('slow step review: cancelled after the grace, lane DONE well before the review would answer', slowstep.code === 0 && slowstep.st?.result === 'done' && (slowstep.st?.stepReviews || []).some((x) => x.verdict === 'cancelled') && slowstep.ms < 60000 && slowstep.aborts.some((a) => a.agent === 'plan'), `${slowstep.code} ${slowstep.st?.result} ${slowstep.ms} ms ${JSON.stringify((slowstep.st?.stepReviews || []).map((x) => x.verdict))}`);
 
 check('no optional review starts after the final reviewer already covers the completed work', coveredFinal.code === 0 && coveredFinal.st?.verdict === 'ready' && !coveredFinal.prompts.some(p => /STEP VERDICT/.test(p.text)) && coveredFinal.prompts.filter(p => p.agent === 'plan').length === 1);
 
-// B: the gate fails once: the overlapped final review is aborted and runs again after the fix
 const fin = gatefail.prompts.filter((p) => p.agent === 'plan' && !/STEP VERDICT/.test(p.text));
 check('gate fail then fix: lane DONE with verdict ready after one fix round', gatefail.code === 0 && gatefail.st?.result === 'done' && gatefail.st?.verdict === 'ready' && gatefail.st?.fixes === 1, `${gatefail.code} ${gatefail.st?.result} ${gatefail.st?.verdict} fixes ${gatefail.st?.fixes}`);
 check('the stale final review was aborted when the check failed', gatefail.aborts.some((a) => a.agent === 'plan'), JSON.stringify(gatefail.aborts));
 check('the final review ran again on the fixed commit (2 final prompts)', fin.length === 2, `${fin.length}`);
 
-// C: switches
 check('STEP_REVIEW=0: no step review, final review still runs', envoff.code === 0 && !envoff.prompts.some((p) => /STEP VERDICT/.test(p.text)) && envoff.prompts.some((p) => p.agent === 'plan'), `${envoff.code} ${envoff.prompts.length}`);
 check('"STEP_REVIEW: off" brief line: no step review', briefoff.code === 0 && !briefoff.prompts.some((p) => /STEP VERDICT/.test(p.text)), `${briefoff.code}`);
 check('NO_REVIEW=1: no review of any kind', noreview.code === 0 && !noreview.prompts.some((p) => p.agent === 'plan'), `${noreview.code}`);

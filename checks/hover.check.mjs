@@ -1,22 +1,17 @@
-// End-to-end check for poll-driven renders: a poll must never rebuild a region whose output did not
-// change, so a hover card, a title tooltip, the plan menu and the selection survive the 2 s (Office)
-// and 2.5 s (Lanes) polls. Starts `ca dash` on a free port, drives /office?demo=1 and /?demo=1 in
-// headless Chrome over CDP and reads the window.__office.renders() / window.__lanes.renders() counters.
-// Usage: node checks/hover.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP hover: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -44,11 +39,9 @@ try {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   await send('Runtime.enable');
   // CI runners often have system animations off (prefers-reduced-motion: reduce): pin motion on so the
-  // polls are deterministic; the reduced-motion path is covered by the office and lanes checks.
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await size(1280, 800);
 
-  // ---------- Office: a hover card survives the 2 s poll ----------
   await send('Page.navigate', { url: base + '/office?demo=1&still=1' }); await wait(1500);
   const officeReady = await waitFor(() => ev('!!(window.__office && window.__office.renders && window.__office.state && window.__office.state().mode === "demo")'));
   check('the Office page and its renders hook are ready', officeReady === true);
@@ -74,7 +67,6 @@ try {
     await ev('document.getElementById("tokenChip").dispatchEvent(new MouseEvent("mouseleave"))');
   }
 
-  // ---------- Office: the open plan menu survives the 2 s poll ----------
   await send('Page.navigate', { url: base + '/office?demo=1&still=1' }); await wait(1500);
   await waitFor(() => ev('!!(window.__office && window.__office.renders)'));
   const pbtn = await rect('#planBtn');
@@ -101,7 +93,6 @@ try {
     }
   }
 
-  // ---------- Office: the running lane's current step shows the CSS spinner (Bug C) ----------
   await send('Page.navigate', { url: base + '/office?demo=1&still=1' }); await wait(1500);
   await waitFor(() => ev('!!(window.__office && window.__office.state)'));
   await ev('window.__office.press("office-review")'); await wait(400);
@@ -112,7 +103,6 @@ try {
   check('a non-running lane keeps a static current-step mark', staticMark === '\u25cf', JSON.stringify(staticMark));
   await shot('hover-office-spinner');
 
-  // ---------- Lanes: a plan-home token chip survives the 2.5 s poll ----------
   await send('Page.navigate', { url: base + '/?demo=1#/plan/office-polish' }); await wait(1800);
   const lanesReady = await waitFor(() => ev('!!(window.__lanes && window.__lanes.renders && document.querySelector(".plan-tok"))'));
   check('the Lanes plan home and its renders hook are ready', lanesReady === true);

@@ -1,28 +1,19 @@
-// Contract check for runner hardening: CA_DUMP_ENV never writes a secret, `ca lane` refuses template
-// placeholder CHECK lines, the dashboard rejects foreign Host headers (DNS rebinding) and bad JSON bodies,
-// and lane / plan lookups refuse ambiguous partial names. Private registry and settings; CODEARTS_EXE is node
-// itself, so no CodeArts server or model is ever started.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-runnerwave-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
-const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-runnerwave-');
 const SECRETS = { CODEARTS_CLI_AK: 'AKSECRET1111', CODEARTS_CLI_SK: 'SKSECRET2222', MAAS_API_KEY: 'MAASSECRET3333', DEEPSEEK_API_KEY: 'DSSECRET4444', SLACK_BOT_TOKEN: 'TOKSECRET5555', MY_PASSWORD: 'PWSECRET6666' };
 const env = { ...process.env, ...SECRETS, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath, NO_REVIEW: '1', CA_CREDENTIALS: path.join(tmp, 'creds.json') };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+const { results, check } = checks(220);
 const ca = (args, extra = {}, ms = 90000) => { const r = spawnSync(process.execPath, [CA, ...args], { env: { ...env, ...extra }, encoding: 'utf8', timeout: ms, input: '' }); return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
 const mkrepo = (name) => { const d = path.join(tmp, name); fs.mkdirSync(path.join(d, 'tasks'), { recursive: true }); spawnSync('git', ['init', '-q'], { cwd: d }); spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: d }); return d; };
 
-// ---- 1. CA_DUMP_ENV redacts every secret, by name and by value ----
 const repo = mkrepo('dump-repo');
 fs.writeFileSync(path.join(repo, 'tasks', 'probe.md'), 'Reply ok.\nCHECK: node --version\n');
 const dump = path.join(tmp, 'env-dump.json');
@@ -35,14 +26,12 @@ let dj = null; try { dj = JSON.parse(dumpText); } catch {}
 check('dump keeps non-secret settings and lists secret names', dj && dj.env && dj.env.SCENARIO === 'codeartsdoer' && 'CODEARTS_CLI_AK' in dj.env && 'SLACK_BOT_TOKEN' in dj.env, dj && Object.keys(dj.env || {}).length);
 check('dump has no server password', dj && !/[0-9a-f]{32}/.test(String(dj.env?.CODEARTS_SERVER_PASSWORD || '')) && String(dj.env?.CODEARTS_SERVER_PASSWORD || '') !== 'pw');
 
-// ---- 2. placeholder CHECK lines are refused before anything starts ----
 const repo2 = mkrepo('tpl-repo');
 fs.writeFileSync(path.join(repo2, 'tasks', 'raw.md'), '1. Do it. Commit.\nCHECK: <exact command, e.g. npm run typecheck>\nCHECK: npm test\n');
 let r = ca(['lane', repo2, 'raw']);
 check('ca lane refuses a brief with a <...> placeholder CHECK line (exit 2)', r.code === 2 && /placeholder/i.test(r.out) && /CHECK/.test(r.out), `${r.code} ${r.out.slice(0, 200)}`);
 check('refused lane did not register or create a lane folder', !fs.existsSync(path.join(reg, 'tpl-repo--raw.json')) && !fs.existsSync(path.join(repo2, 'tasks', 'raw.lane')));
 
-// ---- fake lanes for lookup and dashboard tests ----
 const repo3 = mkrepo('look-repo'); const t = Date.now();
 const lane = (task) => { const dir = path.join(repo3, 'tasks', `${task}.lane`); fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pid: process.pid, startedAt: t, lastEventAt: t, phase: 'build', busy: true, activity: 'thinking', steps: 1, commits: 0, stepList: [], commitLog: [], tokens: {}, steers: [], interruptions: [], gates: [], permissions: [], outside: [], errors: [], models: {} }));
@@ -51,14 +40,12 @@ const lane = (task) => { const dir = path.join(repo3, 'tasks', `${task}.lane`); 
 lane('api'); lane('api-tests'); lane('ui');
 const inbox = (task) => { try { return fs.readdirSync(path.join(repo3, 'tasks', `${task}.lane`, 'inbox')).length; } catch { return 0; } };
 
-// ---- 3. CLI lookups: exact first, ambiguous refused ----
 r = ca(['steer', 'api', 'exact one']);
 check('exact task name wins over a longer match', r.code === 0 && inbox('api') === 1 && inbox('api-tests') === 0, `${r.code} ${r.out.slice(0, 160)} api=${inbox('api')} tests=${inbox('api-tests')}`);
 r = ca(['steer', 'look-repo--a', 'ambiguous']);
 check('ambiguous partial name is refused with exit 2 and the candidates', r.code === 2 && /ambiguous|more than one/i.test(r.out) && /api-tests/.test(r.out), `${r.code} ${r.out.slice(0, 200)}`);
 r = ca(['steer', 'ui', 'unique']);
 check('unique name still works', r.code === 0 && inbox('ui') === 1, `${r.code} ${r.out.slice(0, 120)}`);
-// plans: two registered plans whose ids share a prefix
 for (const name of ['shop', 'shop-admin']) { const d = mkrepo(name); fs.writeFileSync(path.join(d, 'tasks', 'plan.json'), JSON.stringify({ title: `Plan ${name}`, status: 'running', waves: [], lanes: [] })); ca(['plan', path.join(d, 'tasks', 'plan.json')]); }
 r = ca(['plan', 'close', 'sho', '--reason', 'x']);
 check('ambiguous plan id is refused', r.code === 2 && /ambiguous|more than one/i.test(r.out), `${r.code} ${r.out.slice(0, 200)}`);
@@ -67,7 +54,6 @@ const shopPlan = JSON.parse(fs.readFileSync(path.join(tmp, 'shop', 'tasks', 'pla
 const adminPlan = JSON.parse(fs.readFileSync(path.join(tmp, 'shop-admin', 'tasks', 'plan.json'), 'utf8'));
 check('exact plan id closes only that plan', r.code === 0 && shopPlan.status === 'done' && adminPlan.status === 'running', `${r.code} ${r.out.slice(0, 120)}`);
 
-// ---- 4. dashboard: Host header, bad JSON, ambiguous lane ----
 const port = await new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const dash = spawn(process.execPath, [CA, 'dash', String(port)], { env, stdio: 'ignore' });
 guard({ children: [dash] });
@@ -92,7 +78,6 @@ try {
   check('bad JSON on kick gives 400', x.code === 400, `${x.code}`);
   x = await req('POST', '/api/lane/look-repo--ui/steer', { body: 'null' });
   check('a JSON null body gives 400, not 500', x.code === 400, `${x.code}`);
-  // a multibyte character split across two TCP writes must survive
   const before = inbox('ui');
   const raw = Buffer.from(JSON.stringify({ text: 'café 日本' }), 'utf8'); const cut = raw.indexOf(0xc3) + 1;
   x = await new Promise((res) => {
@@ -106,7 +91,6 @@ try {
   check('exact task name works in the dashboard', x.code === 200, `${x.code}`);
 } finally { await settle({ children: [dash], code: 0 }); }
 
-// ---- 5. Open TUI: the attach spawn survives an exe path with spaces (static) ----
 const src = runnerSource();
 const att = src.slice(src.indexOf("m[2] === 'attach'"), src.indexOf("m[2] === 'attach'") + 900);
 check('attach spawn quotes the exe path or drops windowsVerbatimArguments', !/windowsVerbatimArguments:\s*true/.test(att) || /`"\$\{EXE\}"`|'"' \+ EXE \+ '"'|quote\(EXE\)/.test(att), att.slice(0, 200));

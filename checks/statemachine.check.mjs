@@ -1,14 +1,10 @@
-// Contract check for stage 2 of the lane state machine: one classifier (runner/lanestate.mjs classify)
-// is the only place that decides a lane's health, status, bucket, glyph, steps and actions. Every older
-// helper (laneOutcome, laneBucket, laneActions, health) is a projection of it, and a table over every
 // phase x result x liveness x blocker x handled x closed combination proves the invariants of
-// docs/contracts/status.txt. Pure module calls; never starts CodeArts.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { pathToFileURL } from 'node:url';
+import { ROOT } from './lib/fakelane.mjs';
+
 const results = []; let passN = 0;
-// Table rows can number in the hundreds: print every failure, count the passes.
 const check = (name, ok, info = '') => { if (ok) passN++; else results.push(`FAIL ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`); };
 const imp = async (f) => { try { return await import(pathToFileURL(path.join(ROOT, 'runner', f)).href); } catch (e) { check(`runner/${f} loads`, false, e.message); return null; } };
 const J = (v) => JSON.stringify(v);
@@ -22,7 +18,6 @@ const DEAD_PID = 999999, LIVE_PID = process.pid;
 const steps3 = [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }];
 const base = (o) => ({ id: 'x', startedAt: now - 3600e3, lastEventAt: now - 5000, stepList: steps3, commitLog: [{ hash: 'a1', subject: 'step 1: a' }], gates: [], activity: 'working', config: {}, ...o });
 
-// ---------- the grid ----------
 const rows = [];
 const LIVE = ['starting', 'build', 'gate', 'fix', 'review', 'backoff', 'restart'];
 const liveVariants = {
@@ -76,7 +71,6 @@ if (LS && C && CM) {
     const h = LS.healthOf(s, { alive, now });
     check(`healthOf text equals health(): ${tag}`, h && h.text === hText, `${J(h)} vs ${hText}`);
     check(`healthOf has a kind: ${tag}`, h && ['running', 'tool', 'quiet', 'thinking', 'stalled', 'dead', 'ended'].includes(h.kind), J(h));
-    // projections: the old helpers answer exactly what classify answers
     const o = C.laneOutcome({ s, health: hText, handled, note, closed, progress });
     check(`laneOutcome is a projection of classify: ${tag}`, OUT.every((k) => J(o[k]) === J(c[k])), `${J(o)} vs ${J(OUT.reduce((a, k) => ({ ...a, [k]: c[k] }), {}))}`);
     const plain = handled || closed ? LS.classify({ s, alive, progress, canResume: true, now }) : c;
@@ -100,12 +94,10 @@ if (LS && C && CM) {
     if (c.end) check(`end cause is declared: ${tag}`, (LS.CAUSES || []).includes(c.end.cause), J(c.end));
   }
   check('the table covers at least 150 combinations', n >= 150, String(n));
-  // A lane in review with steps still open shows the next step as current (review is a working phase).
   const sp = CM.stepProgress(base({ phase: 'review', result: null, pid: LIVE_PID }));
   check('stepProgress marks a current step during review', sp.current && sp.current.n === 2, J(sp.current));
 }
 
-// ---------- one source of truth in the code ----------
 const src = (f) => { try { return fs.readFileSync(path.join(ROOT, 'runner', f), 'utf8'); } catch { return ''; } };
 const ctl = src('controls.mjs'), com = src('common.mjs'), cmds = src('commands.mjs');
 for (const [rx, what] of [[/\/\^dead\/i/, '/^dead/i'], [/\/\^?stall(ed)?\/i/, '/stalled/i'], [/\/\^quiet\/i/, '/^quiet/i'], [/\/no tool call\/i/, '/no tool call/i'], [/\/\^thinking\/i/, '/^thinking/i']]) {

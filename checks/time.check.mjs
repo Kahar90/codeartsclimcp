@@ -1,23 +1,15 @@
-// Contract check for plan time taken (fake lanes, never starts CodeArts): every plan carries a `time` object
-// (total from plan start to close or now, split into lead planning / lanes running / lead between lanes /
-// lead verifying, plus worker time per phase and per lane); lanes carry `time` too; `ca plan` stamps
-// startedAt, `ca plan close` stamps closedAt; `ca plan list` prints the total.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-time-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-time-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const M = 60e3;
 
-// A finished lane: state.json with phases and runs, registered in the private registry.
 function fakeLane(repo, task, s) {
   const dir = path.join(repo, 'tasks', `${task}.lane`); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(repo, 'tasks', `${task}.md`), '1. a. Commit.\n');
@@ -27,8 +19,6 @@ function fakeLane(repo, task, s) {
   fs.writeFileSync(path.join(reg, `${id}.json`), JSON.stringify({ id, dir, repo, task }));
 }
 
-// Closed plan: start T, lane a +10..+40 (wait 1, build 19, checks 2, review 8), lane c +20..+35 (build 15, parallel
-// with a), lane b +50..+60 paused then resumed +90..+100. Closed at +120.
 const T = Date.now() - 6 * 3600e3;
 const repo = path.join(tmp, 'tsbx'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 fakeLane(repo, 'a', { startedAt: T + 10 * M, runStartedAt: T + 10 * M, finishedAt: T + 40 * M, lastEventAt: T + 40 * M,
@@ -45,8 +35,6 @@ check('ca plan registers the closed-plan fixture', ca(['plan', planFile]).code =
 check('ca plan keeps a startedAt the lead wrote', JSON.parse(fs.readFileSync(planFile, 'utf8')).startedAt === iso(T));
 fs.writeFileSync(planFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(planFile, 'utf8')), status: 'done', closedAt: iso(T + 120 * M) }));
 
-// Open plan with a running lane (pid of this process is alive) and no startedAt: start falls back to the
-// earliest decision, and `ca plan` writes it into the file.
 const repo2 = path.join(tmp, 'tlive'); fs.mkdirSync(path.join(repo2, 'tasks'), { recursive: true });
 const T2 = Date.now() - 30 * M;
 fakeLane(repo2, 'run', { pid: process.pid, result: null, phase: 'build', exitCode: null, startedAt: T2 + 5 * M, runStartedAt: T2 + 5 * M, lastEventAt: Date.now(),
@@ -88,7 +76,6 @@ try {
   check('/api/lanes rows carry time', lb && lb.time && Math.abs(lb.time.ms - 20 * M) < 1000, JSON.stringify(lb && lb.time));
 } finally { try { dash.kill(); } catch {} }
 
-// Finish the live lane, then close its plan: close must stamp closedAt.
 const st = path.join(repo2, 'tasks', 'run.lane', 'state.json');
 fs.writeFileSync(st, JSON.stringify({ ...JSON.parse(fs.readFileSync(st, 'utf8')), pid: 999999, result: 'done', phase: 'finished', finishedAt: Date.now() }));
 const o = ca(['plan', 'close', 'tlive', '--reason', 'done for the check']);

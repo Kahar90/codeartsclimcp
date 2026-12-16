@@ -1,23 +1,14 @@
-// Contract check for in-lane review fix rounds (runner/ca.mjs). Before: a final "VERDICT: needs fixes" ended
-// the lane (exit 4) and the lead started a whole new fix lane (startup, rebuild, full review again). Now the
-// runner sends the reviewer's findings to the same builder session (context kept), runs the gates again and
-// asks for a focused re-review of only the fix, up to REVIEW_FIXES rounds (default 1; env REVIEW_FIXES or a
-// brief line `REVIEW_FIXES: N`; 0 restores the old behaviour). The re-review prompt says "Previous review
-// findings:" with the old findings and names the commit range of the fix; its VERDICT is the lane's verdict.
-// state.reviewRounds lists every final review: {round, verdict, at, ms, from, to}. The summary has a line
-// "review rounds: N (<verdict> -> <verdict>)". End to end against the fake CodeArts server, no real CodeArts.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-reviewfix-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const base = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath, STEP_REVIEW: '0',
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', LANE_TIMEOUT: '240', FAKE_REVIEW_MS: '800' };
 delete base.NO_REVIEW; delete base.REVIEW_FIXES;
@@ -38,11 +29,6 @@ async function lane(name, { script, review, env = {}, briefExtra = '' }) {
   return { code: r.status, st, prompts, summary: read('tasks/work.lane/summary.md'), log: g('log', '--format=%s').stdout };
 }
 
-// The scenarios each build their own repo folder (and may share the registry), so pool(4, ...) starts them
-// all first; the check() lines below read from the finished results.
-
-// B: the re-review still says needs fixes: with the default of 1 round the lane ends needs review (exit 4)
-// C: switches
 const [stillbad, envoff, brief2, ready] = await pool(4, [
   () => lane('stillbad', { script: ['steps:1', 'fix', 'ok'], review: [['VERDICT', FINDING]] }),
   () => lane('envoff', { script: ['steps:1', 'ok'], review: [['VERDICT', FINDING]], env: { REVIEW_FIXES: '0' } }),

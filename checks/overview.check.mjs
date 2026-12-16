@@ -1,21 +1,14 @@
-// Contract check for the Control room server side: lane acknowledgement (POST /api/lane/:id/ack
-// storing the lane id and finishedAt in <registry>/acks.json), laneView.seen (reset when a lane
-// finishes again), the ca status bucket order (attention, running, done, ended) and /api/overview.
-// Fake lanes in a private CA_REGISTRY; never starts CodeArts (CA_DASH=0, no browser).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-overview-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-overview-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_RESUME_DRY: '1', CODEARTS_EXE: path.join(tmp, process.platform === 'win32' ? 'no-codearts.exe' : 'no-codearts') };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 
 const repo = path.join(tmp, 'demo-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: repo }); spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
@@ -30,14 +23,12 @@ const fake = (task, st) => {
 };
 const f1 = Date.now() - 300000, f2 = Date.now() - 600000, f3 = Date.now() - 120000;
 fake('stuck', { pid: sleeper.pid, startedAt: Date.now() - 900000, lastEventAt: Date.now() - 400000, phase: 'build', busy: true, result: null });
-// zero-usage worker: steps ran but the provider reported no usage (all counts 0) -> source none, never 0
 fake('failed', { pid: 999999, startedAt: Date.now() - 800000, result: 'failed', reason: 'gates still failing', finishedAt: f3, tokensByModel: { 'maas/glm-5.3': { input: 0, output: 0, reasoning: 0, cacheRead: 0, steps: 3 } } });
 fake('run', { pid: sleeper.pid, startedAt: Date.now() - 700000, lastEventAt: Date.now() - 1000, phase: 'build', busy: true, result: null });
 fake('fin1', { pid: 999999, startedAt: Date.now() - 600000, result: 'done', verdict: 'ready', finishedAt: f1 });
 fake('fin2', { pid: 999999, startedAt: Date.now() - 500000, result: 'done', verdict: 'ready', finishedAt: f2 });
 fake('stop1', { pid: 999999, startedAt: Date.now() - 400000, result: 'stopped', finishedAt: f3 });
 
-// ---------- lead tokens: a registered plan, a Claude transcript, harness-reported numbers ----------
 const planFile = path.join(repo, 'tasks', 'plan.json');
 fs.writeFileSync(planFile, JSON.stringify({ title: 'demo plan', lead: 'Claude', lanes: [{ task: 'failed' }] }));
 const noresRepo = path.join(tmp, 'nores-repo'); fs.mkdirSync(path.join(noresRepo, 'tasks'), { recursive: true });
@@ -57,7 +48,6 @@ check('ca plan registers the demo plan', pr.code === 0 && /registered/.test(pr.o
 pr = ca(['plan', path.join(noresRepo, 'tasks', 'plan.json')]);
 check('ca plan registers the plan with no lead data', pr.code === 0 && /registered/.test(pr.out), pr.out.trim().slice(0, 120));
 
-// ---------- ca status: BUCKET column and the attention-first order ----------
 let r = ca(['status', '--json']); let st = []; try { st = JSON.parse(r.out); } catch {}
 const rank = { attention: 0, running: 1, done: 2, ended: 3 };
 const order = st.map((x) => x.bucket);
@@ -66,7 +56,6 @@ check('status sorts attention, running, done, ended', order.every((b, i) => i ==
 check('status puts the stuck and failed lanes first', order.slice(0, 2).every((b) => b === 'attention'), JSON.stringify(order));
 r = ca(['status']); check('status table has a BUCKET column right after LANE', /LANE\s+BUCKET/.test(r.out), r.out.split('\n')[0]);
 
-// ---------- ca lead-tokens: transcript totals, then harness-reported numbers ----------
 let lt = {}; try { lt = JSON.parse(ca(['lead-tokens', '--plan', 'demo-repo', '--session', sess, '--json']).out); } catch {}
 const bx = lt.tokensByModel?.['claude-x'], by = lt.tokensByModel?.['claude-y'];
 check('lead-tokens counts a duplicate message id once', !!bx && bx.steps === 1 && bx.input === 100 && bx.output === 15, JSON.stringify(bx));
@@ -79,7 +68,6 @@ check('lead-tokens --add accumulates onto the existing entry', set2.input === 60
 let set3 = {}; try { set3 = JSON.parse(ca(['lead-tokens', '--plan', 'demo-repo', '--set', 'claude-z', '--input', '1', '--output', '1', '--json']).out); } catch {}
 check('lead-tokens --set without --add replaces the entry', set3.input === 1 && set3.output === 1 && set3.total === 2, JSON.stringify(set3));
 
-// ---------- dashboard: ack round trip, seen reset, /api/overview ----------
 const port = await new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const dash = spawn(process.execPath, [CA, 'dash', String(port)], { stdio: 'ignore', env });
 guard({ children: [dash, sleeper] });
@@ -132,7 +120,6 @@ try {
   check('the acked lane reads as seen', (await lane('fin1')).seen === true, String((await lane('fin1')).seen));
   check('an unacked finished lane stays unseen', (await lane('fin2')).seen === false, String((await lane('fin2')).seen));
 
-  // the lane finishes again: a new finishedAt makes it unseen even though acks.json still holds the old one
   const st1 = JSON.parse(fs.readFileSync(stateFile('fin1'), 'utf8'));
   st1.finishedAt = f1 + 50000; fs.writeFileSync(stateFile('fin1'), JSON.stringify(st1));
   check('a new finishedAt resets seen to false', (await lane('fin1')).seen === false, String((await lane('fin1')).seen));
@@ -143,7 +130,6 @@ try {
   check('ack on an unknown lane is 404', x.status === 404, String(x.status));
 } catch (e) { check('the dashboard section ran to the end', false, String((e && e.message) || e)); } finally { await settle({ children: [dash, sleeper], code: 0 }); }
 
-// ---------- Mark handled: a finished needs-you lane the user dealt with moves to ended, a running one cannot ----------
 {
   const bk = (t) => { let a = []; try { a = JSON.parse(ca(['status', '--json']).out); } catch {} return a.find((x) => x.task === t) || {}; };
   check('failed lane starts in attention', bk('failed').bucket === 'attention', bk('failed').bucket);

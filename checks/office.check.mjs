@@ -1,20 +1,18 @@
-// End-to-end check for the Office view: starts `ca dash` on a free port, drives /office in headless Chrome over CDP.
-// Usage: node checks/office.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
 import { settleAnims } from './lib/settle.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP office: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -52,7 +50,6 @@ try {
   const keyEv = async (args) => { await send('Input.dispatchKeyEvent', { type: 'keyDown', ...args }); await send('Input.dispatchKeyEvent', { type: 'keyUp', ...args }); };
   await send('Runtime.enable');
   // CI runners often have system animations off (prefers-reduced-motion: reduce), which correctly turns
-  // the step effects off: pin motion on so the checks are deterministic; reduced motion is tested on its own.
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
   const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
@@ -117,7 +114,6 @@ try {
   await ev('window.__office.demoAdvance("office-scene")');
   for (let i = 0; i < 25; i++) { await wait(200); s = await st(); if (s.effects.length > e0) break; } // poll: slow CI runners
   check('demoAdvance adds exactly one step effect', s.effects.length === e0 + 1 && s.effects[e0].type === 'step' && s.effects[e0].laneId === 'office-scene', JSON.stringify(s.effects.slice(e0)));
-  // accessibility: with reduced motion the same step adds no effect
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }); await wait(300);
   s = await st(); const eReduced = s.effects.length;
   await ev('window.__office.demoAdvance("office-scene")'); await wait(1500); s = await st();
@@ -215,7 +211,6 @@ try {
   check('demo=crowd draws a desk under every seated hot worker', hotSeated.length > 0 && hotSeated.every((x) => x.desk === true), hotSeated.map((x) => x.station + ':' + x.desk).join(','));
   check('demo=crowd nameplates stay inside the stage', platesIn(s));
   check('demo=crowd nameplates do not overlap', noOverlap(s));
-  // Found by the lead in the screenshot: depth-sorted sprites and desks drew over a nameplate. Every plate centre must hit its own plate.
   const covered = await ev('(function(){ return [...document.querySelectorAll("#plates .plate")].filter(function(p){ var r = p.getBoundingClientRect(); if (!r.width) return false; var e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !e || e.closest(".plate") !== p; }).map(function(p){ return p.id || p.textContent.slice(0, 20); }); })()');
   check('demo=crowd no sprite or desk covers a nameplate', Array.isArray(covered) && covered.length === 0, JSON.stringify(covered));
   const pillS = await ev('(function(){ var p = document.getElementById("needsPill"); return { shown: getComputedStyle(p).display !== "none", n: document.getElementById("needsPillN").textContent }; })()');

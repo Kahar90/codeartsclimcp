@@ -1,17 +1,10 @@
-// Contract check: a finished CHECK whose wrapper (the worker's bash tool that invokes this lane's
-// helper, e.g. `node tasks/<task>.lane/check.mjs 1 | tail -30`) stays active must reach the lead as a
-// `check-wrapper` blocker within ~25 s, instead of hiding behind "Running" until the lane ends or the
-// tool watchdog fires. The same suite proves the alert stays quiet for a live (long) CHECK and for a
-// wrapper that exits on its own, that an ack mutes the same incident until new activity, and that a
-// `ca wait` timeout renders the freshly read build/tool state rather than the starting snapshot.
-// End to end against the fake CodeArts server: a private registry, no real CodeArts, no paid model.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-helperlag-')));
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
@@ -23,8 +16,6 @@ const env = { ...process.env, CA_REGISTRY: path.join(tmp, 'registry'), CA_SETTIN
   CODEARTS_EXE: process.execPath, CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', NO_REVIEW: '1', STEP_REVIEW: '0',
   STALL_S: '600', THINK_S: '0', LANE_TIMEOUT: '600', NO_COMMIT_S: '600' };
 
-// The shared fake is injected, never edited: a wrapper tool is emitted when the `run` verb invokes the
-// lane helper. `stuck` keeps it active forever (the observed stall); `exits` completes it after 5 s.
 const BASE = fs.readFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), 'utf8');
 const WRAP_CMD = 'x'.repeat(260) + ' node tasks/work.lane/check.mjs 1 | tail -30';
 const inject = (after) => BASE.replace("else if (verb === 'run') {", `else if (verb === 'run') { ${after}`);
@@ -50,7 +41,6 @@ const until = async (f, ms) => { const end = Date.now() + ms; for (;;) { const v
 const stop = async (repo, id) => { await ca(repo, ['stop', id], 25000); await sleep(2500); };
 const START_BRIEF = '1. Do work and commit.\nCHECK: node -e 0\n';
 
-// ---- 1: a finished CHECK with a live wrapper surfaces within 25 s; an ack mutes that incident ----
 async function scenStuck() {
   const { list, chk } = makeChk();
   const repo1 = makeRepo('stuck', fakeStuck(), ['run:1+wait:90000'], START_BRIEF);
@@ -78,7 +68,6 @@ async function scenStuck() {
   return list;
 }
 
-// ---- 2: a live long CHECK raises nothing early (the helper is genuinely running) ----
 async function scenSlow() {
   const { list, chk } = makeChk();
   const repo2 = makeRepo('slow', fakeStuck(), ['run:1+wait:90000'], '1. Do work and commit.\nCHECK: node slow.js\n', { 'slow.js': 'const t=Date.now();while(Date.now()-t<20000);\n' });
@@ -91,7 +80,6 @@ async function scenSlow() {
   return list;
 }
 
-// ---- 3: a wrapper that exits on its own raises nothing ----
 async function scenNormal() {
   const { list, chk } = makeChk();
   const repo3 = makeRepo('normal', fakeExits(), ['run:1+wait:60000'], START_BRIEF);
@@ -106,7 +94,6 @@ async function scenNormal() {
   return list;
 }
 
-// ---- 4: a wait timeout prints the freshest build/tool state, not the starting snapshot ----
 async function scenLatest() {
   const { list, chk } = makeChk();
   const repo4 = makeRepo('latest', fakeStuck(), ['run:1+wait:90000'], START_BRIEF);
@@ -121,7 +108,6 @@ async function scenLatest() {
 }
 
 try {
-  // The four end-to-end scenarios are independent (own repo, shared registry), so overlap them.
   const [s1L, s2L, s3L, s4L] = await pool(4, [scenStuck, scenSlow, scenNormal, scenLatest]);
   results.push(...s1L, ...s2L, ...s3L, ...s4L);
 } finally {

@@ -1,11 +1,8 @@
-// Contract check for the brief lint (runner/brieflint.mjs, pure): a "do not touch" rule protects only
-// the paths its own clause names, never the allow-list earlier on the same line ("Only touch a, b. Do
-// not touch c"). Found leading the 0.9.0 lanes: an allow-list line made brief-check warn about every
-// allowed file.
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+import { pathToFileURL } from 'node:url';
+import { checks, ROOT } from './lib/fakelane.mjs';
+
+const { results, check } = checks(300);
 const { lintBrief, protectedClauses } = await import(pathToFileURL(path.join(ROOT, 'runner', 'brieflint.mjs')).href);
 const files = {
   'runner/state.mjs': 'export const a = 1;\n',

@@ -1,25 +1,18 @@
-// Contract check for lead visibility in both views (isolated registry, fake plans, Chrome): the lead
-// phase, activity, age and stale state render in the Lanes plan view and the Office, a plan update and
-// activity published through CLI/MCP show up within a poll, a legacy plan reports no age, and user text
-// is escaped (never injected as HTML). Uses checks/lib/chrome.mjs and window.__lanes / window.__office.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP leadui: no Chrome found (set CHROME_PATH)'); process.exit(0); }
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-leadui-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
+const { tmp, reg, settings } = sandbox('ca-leadui-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const planFile = (name, plan) => { const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true }); const f = path.join(repo, 'tasks', 'plan.json'); fs.writeFileSync(f, JSON.stringify(plan, null, 2)); return f; };
 const ca = (args) => spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 30000 });
@@ -32,7 +25,6 @@ const staleF = planFile('staleproj', { title: 'Stale plan', status: 'running', n
 const noF = planFile('noproj', { title: 'No time plan', status: 'running', waves: [{ name: 'W', lanes: [] }], lanes: [] });
 for (const f of [liveF, staleF, noF]) ca(['plan', f]);
 
-// Publish an activity through the CLI and a plan change through the MCP stdio tool.
 publish(['note', '--now', '--phase', 'building', '--plan', 'uiproj', 'building the ui']);
 const mcpCall = (name, args) => {
   const lines = [
@@ -64,7 +56,6 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const nav = async (url) => { await send('Page.navigate', { url }); await wait(400); };
 
-  // ---- Lanes plan view (dash) ----
   await nav(`http://127.0.0.1:${dp}/#/plan/uiproj`);
   let ok = await until(`/building/.test((document.getElementById('leadPhase')||{}).textContent||'')`);
   check('dash shows the lead phase', !!ok, await ev(`(document.getElementById('leadPhase')||{}).textContent||''`));
@@ -75,7 +66,6 @@ try {
   check('dash shows the revised goal', !!ok, await ev(`(document.querySelector('.goal')||{}).textContent||''`));
   check('dash shows the revised next task', /ship it/.test(await ev('document.body.textContent')));
 
-  // ---- Office view ----
   await nav(`http://127.0.0.1:${dp}/office`);
   const pick = async (re) => { for (let i = 0; i < 40; i++) { const done = await ev(`(() => { const s = document.getElementById('planSel'); if (!s) return false; const o = [...s.options].find((x) => ${re}.test(x.textContent)); if (!o) return false; s.value = o.value; s.dispatchEvent(new Event('change')); return true; })()`); if (done) return true; await wait(250); } return false; };
   ok = await pick('/UI plan/'); await wait(600);
@@ -84,7 +74,6 @@ try {
   check('office now line shows the activity', /building the ui/.test(await ev(`(document.getElementById('nowLine')||{}).textContent||''`)), await ev(`(document.getElementById('nowLine')||{}).textContent||''`));
   check('office now line shows the activity age', /ago/.test(await ev(`(document.getElementById('nowLine')||{}).textContent||''`)));
 
-  // ---- stale: the age is labelled, never read as "the lead stopped" ----
   await nav(`http://127.0.0.1:${dp}/#/plan/staleproj`);
   ok = await until(`/ago/.test((document.getElementById('leadAge')||{}).textContent||'')`);
   check('dash labels a stale lead age', !!ok, await ev(`(document.getElementById('leadAge')||{}).textContent||''`));
@@ -92,14 +81,12 @@ try {
   await nav(`http://127.0.0.1:${dp}/office`); await pick('/Stale plan/'); await wait(600);
   check('office marks the stale lead age', await ev(`(window.__office.state().lead||{}).stale === true && typeof (window.__office.state().lead||{}).age === 'number'`), JSON.stringify(await ev('window.__office.state().lead')));
 
-  // ---- legacy plan: no timestamp, so no age is reported ----
   await nav(`http://127.0.0.1:${dp}/#/plan/noproj`);
   await until(`/No time plan/.test(document.body.textContent)`);
   check('dash reports no age for a plan with no timestamp', ((await ev(`(document.getElementById('leadAge')||{}).textContent||''`)) || '').trim() === '', JSON.stringify(await ev(`(document.getElementById('leadAge')||{}).textContent||''`)));
   await nav(`http://127.0.0.1:${dp}/office`); await pick('/No time plan/'); await wait(600);
   check('office reports no age for a plan with no timestamp', await ev(`(window.__office.state().lead||{}).age === null`), JSON.stringify(await ev('window.__office.state().lead')));
 
-  // ---- escaped user text: never injected as HTML ----
   publish(['note', '--now', '--plan', 'uiproj', '<img src=x onerror="window.__esc=1">hey']);
   await nav(`http://127.0.0.1:${dp}/#/plan/uiproj`);
   await until(`/hey/.test(document.body.textContent)`);

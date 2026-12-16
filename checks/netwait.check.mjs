@@ -1,14 +1,12 @@
-// Contract check for network and sleep resilience: runner/netwait.mjs classifies network errors,
-// waits for the network to come back (injectable probe), detects a sleep gap between watchdog ticks
-// and caps concurrent lanes per model; runner/ca.mjs uses all four. Pure functions plus static wiring.
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+import { checks, ROOT } from './lib/fakelane.mjs';
+
+const { results, check } = checks(220);
 let m = null; try { m = await import(pathToFileURL(path.join(ROOT, 'runner', 'netwait.mjs')).href); } catch (e) { check('runner/netwait.mjs imports', false, e.message); }
 const fn = (n) => typeof m?.[n] === 'function';
 check('exports isNetworkError, waitOnline, detectSleep, laneSlots, parseLimits', ['isNetworkError', 'waitOnline', 'detectSleep', 'laneSlots', 'parseLimits'].every(fn));
@@ -80,7 +78,6 @@ if (fn('parseLimits') && fn('laneSlots')) {
   check('laneSlots: 3 glm lanes running: wait, with a readable reason', s.ok === false && /3/.test(s.reason) && /glm-5\.3/.test(s.reason), JSON.stringify(s));
 }
 
-// wiring in the runner
 const src = runnerSource();
 check('ca.mjs imports netwait.mjs', /from '\.\/netwait\.mjs'/.test(src));
 check('network errors wait for the network instead of using up retries (waitOnline in the interruption path)', /isNetworkError\(/.test(src) && /waitOnline\(/.test(src));

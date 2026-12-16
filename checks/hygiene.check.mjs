@@ -1,17 +1,10 @@
-// Contract check for lane workspace hygiene: lane workspaces are local clones (never worktrees), the
-// runner commits a worker commit the sandbox refused, sleep-polling is caught, a crashed check is a
-// real failure, and `ca wait --json --compact` returns only the small decision rows.
-// Temp repos and fake lanes only: no CodeArts server is ever started.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-hygiene-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+const { tmp, reg, settings } = sandbox('ca-hygiene-', false);
 const baseEnv = {
   ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_NO_UPDATE_CHECK: '1',
   CODEARTS_EXE: process.execPath,
@@ -21,12 +14,11 @@ const ca = (args, extra = {}, timeout = 60000) => {
   const r = spawnSync(process.execPath, [CA, ...args], { env: { ...baseEnv, ...extra }, encoding: 'utf8', timeout, cwd: ROOT });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '', timedOut: !!(r.error && r.error.code === 'ETIMEDOUT') };
 };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+const { results, check } = checks(220);
 const lastJson = (s) => { const lines = String(s || '').split(/\r?\n/); for (let i = lines.length - 1; i >= 0; i--) { const t = lines[i].trim(); if (t[0] !== '{' || t[t.length - 1] !== '}') continue; try { const v = JSON.parse(t); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch { /* not JSON */ } } return null; };
 const gitOut = (cwd, ...args) => String(spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).stdout || '').trim();
 const gitDo = (cwd, ...args) => spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', windowsHide: true });
 
-// ---------- (a) pure helpers from runner/controls.mjs ----------
 let C = null;
 try { C = await import(pathToFileURL(path.join(ROOT, 'runner', 'controls.mjs')).href); } catch (e) { check('runner/controls.mjs loads', false, e.message); }
 if (C) {
@@ -56,7 +48,6 @@ if (C) {
   check('classifyCheck: 127 with empty output is infra', C.classifyCheck({ code: 127, out: '' }) === 'infra');
 }
 
-// ---------- (b) ca workspace: a local clone, on lane/<task>, land merges back and removes it ----------
 const repo = path.join(tmp, 'demo-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: repo });
 gitDo(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
@@ -73,7 +64,6 @@ check('the clone git dir lives inside the clone', gitDir === cloneAbs + '/.git' 
 check('the clone is on branch lane/feat', gitOut(clone, 'rev-parse', '--abbrev-ref', 'HEAD') === 'lane/feat');
 check('the untracked brief was copied into the clone', fs.existsSync(path.join(clone, 'tasks', 'feat.md')));
 
-// Commit the brief so the main tree is clean (land refuses a dirty tree), then make the clone's commit.
 gitDo(repo, 'add', '-A'); gitDo(repo, 'commit', '-q', '-m', 'brief: feat');
 fs.writeFileSync(path.join(clone, 'work.txt'), 'done\n');
 gitDo(clone, 'add', '-A'); gitDo(clone, 'commit', '-q', '-m', 'step 1: work');
@@ -82,7 +72,6 @@ check('ca workspace --land merges the clone commit into main', land.code === 0, 
 check('--land removed the clone folder', !fs.existsSync(clone));
 check('the merge brought the work into main', /step 1: work/.test(gitOut(repo, 'log', '--oneline', '-6')));
 
-// --land refuses a dirty main tree, then lands once it is clean.
 fs.writeFileSync(path.join(repo, 'tasks', 'feat2.md'), '1. Another. Commit.\n');
 const clone2 = path.join(tmp, 'demo-repo-wt-feat2');
 ca(['workspace', repo, 'feat2']);
@@ -97,7 +86,6 @@ fs.rmSync(path.join(repo, 'dirty.txt'), { force: true });
 const cleanLand = ca(['workspace', '--land', repo, 'feat2']);
 check('--land succeeds once the main tree is clean', cleanLand.code === 0 && !fs.existsSync(clone2), `exit ${cleanLand.code}`);
 
-// --land --squash folds a two-step lane into one commit with a clean task title.
 fs.writeFileSync(path.join(repo, 'tasks', 'feat-four.md'), '1. One. Commit.\n2. Two. Commit.\n');
 const clone4 = path.join(tmp, 'demo-repo-wt-feat-four');
 ca(['workspace', repo, 'feat-four']);
@@ -120,7 +108,6 @@ check('--land --squash lands two lane steps as one commit', sqLand.code === 0 &&
 check('--squash subject is a clean title from the task', sqSubject === 'feat four', sqSubject);
 check('--squash keeps both changes and removes the clone', fs.existsSync(path.join(repo, 'one.txt')) && fs.existsSync(path.join(repo, 'two.txt')) && !fs.existsSync(clone4));
 
-// A dirty clone is refused and its uncommitted work is preserved.
 fs.writeFileSync(path.join(repo, 'tasks', 'feat-five.md'), '1. Work. Commit.\n');
 const clone5 = path.join(tmp, 'demo-repo-wt-feat-five');
 ca(['workspace', repo, 'feat-five']);
@@ -130,7 +117,6 @@ const dirtyClone = ca(['workspace', '--land', '--squash', repo, 'feat-five']);
 check('--land refuses a dirty clone (exit 1)', dirtyClone.code === 1 && /dirty/i.test(dirtyClone.err + dirtyClone.out), `exit ${dirtyClone.code} ${(dirtyClone.err + dirtyClone.out).slice(0, 120)}`);
 check('--land keeps the dirty clone and its work', fs.existsSync(path.join(clone5, 'wip.txt')));
 
-// ---------- (c) doctor warns on a worktree (git dir outside the lane folder) ----------
 const wt = path.join(tmp, 'wt');
 gitDo(repo, 'worktree', 'add', wt, '-b', 'wt-branch');
 const doc = ca(['doctor', wt, '--json']);
@@ -139,7 +125,6 @@ const row = docJson && (docJson.checks || []).find((x) => x.name === 'repo writa
 check('doctor warns on a worktree', !!row && row.status === 'warn', JSON.stringify(row));
 check('the worktree warn row points at ca workspace', row && /ca workspace/.test(row.fix || ''), row && row.fix);
 
-// ---------- (d) ca wait --json --compact: only the small decision fields ----------
 const fake = (task, s) => {
   const dir = path.join(repo, 'tasks', `${task}.lane`); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(repo, 'tasks', `${task}.md`), '1. a. Commit.\n2. b. Commit.\n');

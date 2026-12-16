@@ -1,23 +1,15 @@
-// Contract check for the runner's builder context packet (runner/context.mjs). The packet gives the
-// initial builder prompt a small, bounded, verbatim copy of only the source files the brief names, so
-// the worker stops spending turns rediscovering them. It must never leak secrets/config/data/binary
-// (by name, by directory segment or through an inside-repo alias), must dedupe, must keep every
-// inlined file complete, must cap the whole returned string, and must appear once in the initial
-// build prompt only.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { builderContext, CONTEXT_MARKER } from '../runner/context.mjs';
+import { ROOT } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
 const write = (dir, rel, text) => { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
 const count = (hay, needle) => String(hay).split(needle).length - 1;
 
-// ---- unit: builderContext over a temp repo of tricky paths ----
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-context-'));
 try {
   write(repo, 'server.mjs', 'export const currentBehavior = 42; // MARKER-ONE\n');
@@ -77,7 +69,6 @@ try {
   }
   if (!aliasVerified) check('an inside-repo alias to a secret is excluded (skipped: cannot create a link here)', true, aliasNote);
 
-  // Many oversized/binary candidate names must not grow the packet past the hard cap.
   const hugeNames = [];
   for (let i = 1; i <= 20; i++) { write(repo, `huge${i}.mjs`, 'y'.repeat(26000)); hugeNames.push(`huge${i}.mjs`); }
   write(repo, 'keep.mjs', 'export const keepMe = "KEEP-ME";\n');
@@ -92,7 +83,6 @@ try {
   check('over the file limit: at most six files inlined with a pointer note', count(pCap, 'BEGIN QUOTED FILE') === 6 && /file limit/i.test(pCap), `${count(pCap, 'BEGIN QUOTED FILE')} len ${pCap.length}`);
 } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 
-// ---- end to end: the fake CodeArts server captures the initial build prompt ----
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-ctxsvc-')));
 try {
   const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);

@@ -1,24 +1,15 @@
-// Contract check: a blocked worker reaches the lead in seconds, not after the lane ends.
-//  - question: the worker asks (question.asked). The runner still rejects it (headless) but also tells the
-//    worker to continue with its best option, records the question on the lane (state.blocker, status
-//    --json `blocked`), puts the lane in the attention bucket ("asked the lead: ..."), and `ca wait`
-//    returns exit 11 with a `CA_BLOCKED {...}` line while the lane keeps running. A steer clears it.
-//  - no progress: no new commit for NO_COMMIT_S seconds while the worker runs -> blocker kind
-//    "no-progress" ("no commit in ..."), same wait/status/bucket path. `ca ack` on a running lane clears it.
-//  - MCP ca_wait answers exit 11 as a result (not an error) with a next hint that names ca_steer.
-// End to end against the fake CodeArts server; private registry, no real CodeArts, no paid model.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-blocked-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const env = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CA_NO_UPDATE_CHECK: '1', CODEARTS_EXE: process.execPath, NO_REVIEW: '1',
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '600', THINK_S: '0', LANE_TIMEOUT: '240', CA_MCP_WAIT_CAP_S: '20' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +30,6 @@ const lines = (out, tag) => String(out || '').split(/\r?\n/).filter((l) => l.sta
 const row = async (cwd, id) => { const r = await ca(cwd, ['status', '--json', '--all'], 30000); try { const j = JSON.parse(r.stdout); return (Array.isArray(j) ? j : j.lanes || []).find((x) => x.id === id) || null; } catch { return null; } };
 const until = async (f, ms) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(500); } };
 
-// ---------- pure: laneBucket and laneActions read the blocker ----------
 const C = await import(pathToFileURL(path.join(ROOT, 'runner', 'controls.mjs')).href);
 const live = { phase: 'build', busy: true, startedAt: Date.now() - 60000, lastEventAt: Date.now() };
 let b = C.laneBucket({ s: { ...live, blocker: { kind: 'question', text: 'Which database?', at: Date.now() } }, alive: true, health: 'running' });
@@ -51,7 +41,6 @@ check('laneBucket: a lane without a blocker is still running', b.bucket === 'run
 const a = C.laneActions({ s: { ...live, blocker: { kind: 'question', text: 'Which database?', at: Date.now() } }, alive: true, health: 'running', canResume: false, handled: false });
 check('laneActions: a blocked lane suggests steer', a && a.suggest === 'steer' && /question|lead/i.test(a.why || ''), JSON.stringify(a));
 
-// ---------- question ----------
 async function scenQuestion() {
   const { list, chk } = makeChk();
   const qRepo = makeRepo('qa', ['commit:1+ask:Which database should I use, SQLite or Postgres?+wait:45000', 'ok']);
@@ -72,7 +61,6 @@ async function scenQuestion() {
   r = await ca(qRepo, ['wait', qId, '--timeout', '5', '--quiet', '--json']);
   chk('an open blocker keeps answering exit 11 until the lead handles it', r.status === 11 && /CA_BLOCKED/.test(r.stdout), `${r.status} ${r.stdout.slice(0, 200)}`);
 
-  // MCP: ca_wait answers the blocker as a result with a next hint naming ca_steer
   const srv = spawn(process.execPath, [CA, 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let buf = ''; const waiters = new Map(); let nid = 0;
   srv.stdout.on('data', (x) => { buf += x; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; let m; try { m = JSON.parse(line); } catch { continue; } if (m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });
@@ -96,7 +84,6 @@ async function scenQuestion() {
   return list;
 }
 
-// ---------- no progress ----------
 async function scenNoProgress() {
   const { list, chk } = makeChk();
   const nRepo = makeRepo('np', ['wait:30000', 'commit:1', 'ok']);
@@ -117,10 +104,8 @@ async function scenNoProgress() {
   return list;
 }
 
-// The two end-to-end scenarios are independent (own repo, shared registry), so overlap them.
 const [qL, npL] = await pool(4, [scenQuestion, scenNoProgress]);
 
-// ---------- help and docs ----------
 const helpPure = [];
 {
   const chk = (name, ok, info = '') => helpPure.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);

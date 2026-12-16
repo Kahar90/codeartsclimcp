@@ -1,17 +1,16 @@
 // Contract check for portability: no Windows-only assumptions outside win32 branches, Chrome found
 // through one helper, a CI workflow on Linux, macOS and Windows, and a check runner that reports
-// failures as GitHub annotations. Static checks plus a run of the helper; never starts CodeArts.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+import { checks, ROOT } from './lib/fakelane.mjs';
+
+const { results, check } = checks(220);
 const rd = (p) => { try { return fs.readFileSync(path.join(ROOT, p), 'utf8'); } catch { return ''; } };
 const code = (dir) => fs.readdirSync(path.join(ROOT, dir)).filter((f) => /\.(mjs|js)$/.test(f)).map((f) => `${dir}/${f}`);
 const srcFiles = [...code('runner'), ...code('scripts')];
 
-// 1. home directory: os.homedir(), never USERPROFILE or HOME directly
 const userprof = srcFiles.filter((f) => /process\.env\.USERPROFILE|process\.env\.HOME\b/.test(rd(f)));
 check('runner/ and scripts/ use os.homedir(), never process.env.USERPROFILE or HOME', userprof.length === 0, userprof.join(', '));
 
@@ -24,7 +23,6 @@ for (const f of srcFiles) rd(f).split(/\r?\n/).forEach((l, i) => {
 check('codearts.exe, powershell and cmd.exe only appear on lines guarded by a win32 test', winOnly.length === 0, winOnly.join(', '));
 check('Git bash fallback is only used on win32 (workerShell)', /function workerShell\(\)\s*\{\s*if \(process\.platform !== 'win32'\)/.test(runnerSource()));
 
-// 3. Chrome: one helper, no hardcoded path in the checks
 let lib = null; try { lib = await import(pathToFileURL(path.join(ROOT, 'checks', 'lib', 'chrome.mjs')).href); } catch (e) { check('checks/lib/chrome.mjs imports', false, e.message); }
 check('checks/lib/chrome.mjs exports findChrome()', typeof lib?.findChrome === 'function');
 if (typeof lib?.findChrome === 'function') {

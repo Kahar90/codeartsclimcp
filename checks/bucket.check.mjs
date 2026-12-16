@@ -1,26 +1,20 @@
-// Contract check for lane buckets (attention/running/done/ended), the /api/overview call,
-// the project key (a worktree lane reports the main repo) and per-model token counters
-// (tokensByModel in the status, summary, lane and plan views).
-// Fake lanes in a private registry; never starts CodeArts (CA_RESUME_DRY=1, no browser).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-bucket-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-bucket-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_RESUME_DRY: '1', CODEARTS_EXE: path.join(tmp, process.platform === 'win32' ? 'no-codearts.exe' : 'no-codearts') };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const norm = (p) => path.resolve(String(p)).toLowerCase();
 // os.tmpdir() may use 8.3 short names while git reports long ones: compare real paths.
 const real = (p) => { for (const f of [fs.realpathSync.native, fs.realpathSync]) { try { return norm(f(String(p))); } catch {} } return norm(p); };
 
-// ---------- pure module ----------
 let C = null;
 try { C = await import(pathToFileURL(path.join(ROOT, 'runner', 'controls.mjs')).href); } catch (e) { check('runner/controls.mjs loads', false, e.message); }
 if (C) {
@@ -42,7 +36,6 @@ if (C) {
   check('gate lane buckets running', B({ s: { phase: 'gate' }, alive: true, health: 'running' }).bucket === 'running');
 }
 
-// ---------- fake lanes, one in a git worktree ----------
 const main = path.join(tmp, 'main-repo'); fs.mkdirSync(path.join(main, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: main });
 spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: main });
@@ -66,7 +59,6 @@ fake(main, 'paused', { ...fin, finishedAt: Date.now() - 60000, result: 'paused',
 fake(main, 'stopped', { ...fin, finishedAt: Date.now() - 60000, result: 'stopped' });
 fake(main, 'old', { ...fin, finishedAt: Date.now() - 4 * 24 * 3600e3, result: 'done', verdict: 'ready', exitCode: 0 }); // over 3 days: overview skips it
 
-// ---------- per-model tokens (CLI, no dashboard needed) ----------
 const ca = (a) => { const x = spawnSync(process.execPath, [CA, ...a], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: x.status, out: x.stdout || '', err: x.stderr || '' }; };
 let r = ca(['status', '--json']); let st = []; try { st = JSON.parse(r.out); } catch {}
 const row = (t) => st.find((x) => x.task === t) || {};
@@ -78,7 +70,6 @@ const plan = path.join(main, 'tasks', 'plan.json');
 fs.writeFileSync(plan, JSON.stringify({ title: 'models', lanes: [{ task: 'demo', repo: path.basename(wt) }, { task: 'paused' }], waves: [{ name: 'W1', lanes: ['demo', 'paused'] }] }));
 ca(['plan', plan]);
 
-// ---------- dashboard API ----------
 const port = await new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const dash = spawn(process.execPath, [CA, 'dash', String(port)], { stdio: 'ignore', env });
 guard({ children: [dash, sleeper] });

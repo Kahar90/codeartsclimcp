@@ -1,21 +1,16 @@
-// Contract check for rejected keys: runner/authsignal.mjs classifies sign-in failures (AK/SK vs
-// MaaS key) from a session error and the codearts server log; `ca auth` verifies a MaaS key against
-// MAAS_BASE_URL/models before saving it; `ca doctor` prints readable rows. A fake local MaaS
-// endpoint answers /models; real keys and real CodeArts are never used.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { readCredsAt } from '../runner/auth.mjs';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-authfast-'));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
 
-// ---- 1. classifier ----
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-authfast-'));
+const { results, check } = checks(220);
+
 let mod = null;
 try { mod = await import(pathToFileURL(path.join(ROOT, 'runner', 'authsignal.mjs')).href); } catch (e) { check('runner/authsignal.mjs imports', false, e.message); }
 const ap = mod?.authProblem;
@@ -36,12 +31,10 @@ if (typeof ap === 'function') {
   check('timeouts are not auth problems', e === null);
 }
 
-// ---- 2. runner wiring (static): the lane uses the classifier and ends with exit 3 at once ----
 const src = runnerSource();
 check('ca.mjs imports authsignal.mjs', /from '\.\/authsignal\.mjs'/.test(src));
 check('ca.mjs reads the lane server log for the classifier', /authProblem\([^)]*server/i.test(src) || /serverLog/.test(src));
 
-// ---- 3. ca auth verifies a MaaS key before saving ----
 const fake = http.createServer((req, res) => {
   const ok = req.url.endsWith('/models') && req.headers.authorization === 'Bearer good-key';
   res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
@@ -66,7 +59,6 @@ check('rejected MaaS key: message says rejected, never prints the value', /rejec
 r = await run(['auth', '--stdin'], 'MAAS_API_KEY=good-key\n');
 check('--stdin with a valid MaaS key: saved, exit 0', r.code === 0 && rd().MAAS_API_KEY === 'good-key', `${r.code} ${r.out}`);
 check('valid MaaS key: says verified', /verified/i.test(r.out), r.out);
-// form path: start the form, post a bad key, expect ok:false with an error, nothing saved
 fs.rmSync(cred, { force: true });
 r = await run(['auth', '--force', '--no-open', '--json']);
 let url = null; try { url = JSON.parse(r.out).url; } catch {}
@@ -77,13 +69,11 @@ if (url) {
   const page = await (await fetch(url)).text();
   check('form: MaaS field explains where the key comes from', /ModelArts|MaaS console/i.test(page) && /href="[^"]*(modelarts|maas)/i.test(page));
 } else check('form starts', false, r.out);
-// network error while verifying: saved, with a "could not verify" warning
 env.MAAS_BASE_URL = 'http://127.0.0.1:9/openai/v1';
 r = await run(['auth', '--stdin'], 'MAAS_API_KEY=offline-key\n');
 check('unreachable MaaS endpoint: key saved with a could-not-verify warning', r.code === 0 && rd().MAAS_API_KEY === 'offline-key' && /could not verify/i.test(r.out), `${r.code} ${r.out}`);
 fake.close();
 
-// ---- 4. ca doctor: readable rows, fix under the row ----
 r = await run(['doctor', tmp]);
 const lines = r.out.split(/\r?\n/);
 check('doctor text: no padded table header', !/NAME\s+STATUS\s+DETAIL\s+FIX/.test(r.out), lines[0]);

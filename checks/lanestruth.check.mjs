@@ -1,22 +1,17 @@
-// Check for the one-truth status surfaces on the Lanes view: starts `ca dash` on a free port and drives
-// ?demo=1&closed=1 in headless Chrome over CDP. Asserts that a plan's pill word always equals its glance
-// banner word, that a lane's step bar follows status.steps (live / complete / hide), that the Needs you
-// count equals the attention lanes, and that the Glance toggle hides the banner on both routes and
-// survives a reload. Usage: node checks/lanestruth.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP lanestruth: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -50,7 +45,6 @@ try {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await size(1280, 800);
 
-  // ---------- Control room: the Needs you count equals the attention lanes; the title count too ----------
   await send('Page.navigate', { url: base + '/?demo=1&closed=1' }); await wait(1700);
   const cr = await ev('window.__lanes.state()');
   const tileN = await ev('(function(){const t=document.querySelector(".crtile[data-cr=\\"attention\\"] .crn");return t?Number(t.textContent):null;})()');
@@ -59,13 +53,11 @@ try {
   check('the overview count matches the tile and the attention section', cr?.overview?.counts?.attention === tileN && cr.overview.counts.attention === attnRows, JSON.stringify(cr?.overview?.counts));
   check('the tab title carries the Needs you count', /^\(5\) Needs you . Lanes$/.test(cr?.overview?.title || ''), cr?.overview?.title);
   check('the closed plan adds no attention lane', cr?.overview?.counts?.running === 2 && cr?.overview?.counts?.done === 2 && cr?.overview?.counts?.ended === 6, JSON.stringify(cr?.overview?.counts));
-  // Every rail row and plan badge carries the status glyph.
   const railJ = JSON.parse(await ev('(function(){const rows=[...document.querySelectorAll("#railBody .rail-fin")];const plans=[...document.querySelectorAll("#railBody [data-go^=\\"plan/\\"]")];return JSON.stringify({fin:rows.length,finGlyph:rows.filter(r=>r.querySelector(".ca-badge .gb")).length,plans:plans.length,planGlyph:plans.filter(r=>r.querySelector(".ca-badge .gb")).length});})()') || '{}');
   check('the rail lists 9 finished lanes, each with a status glyph', railJ.fin === 9 && railJ.finGlyph === 9, JSON.stringify(railJ));
   check('every plan rail badge shows its glyph', railJ.plans === 3 && railJ.planGlyph === 3, JSON.stringify(railJ));
   await shot('lanestruth-control-room');
 
-  // ---------- the plan pill word equals the banner word on every demo plan ----------
   const planIds = JSON.parse(await ev('JSON.stringify([...document.querySelectorAll("#railBody [data-go^=\\"plan/\\"]")].map(a=>a.dataset.go.slice(5)))') || '[]');
   check('the demo shows three plans under ?closed', planIds.length === 3 && planIds.includes('glance-status'), JSON.stringify(planIds));
   for (const pid of planIds) {
@@ -74,7 +66,6 @@ try {
     check(`plan ${pid}: the pill word equals the banner word`, !!bw && bw === pw, JSON.stringify({ banner: bw, pill: pw }));
   }
 
-  // ---------- lane truth on the closed plan: a full bar only when every step is done ----------
   await send('Page.navigate', { url: base + '/?demo=1&closed=1#/plan/glance-status' }); await wait(1400);
   const merged = await cardSteps('demo-repo--glance-merged');
   check('a fully done merged lane shows a full step bar with a check', !!merged && merged.prog === true && /6\/6/.test(merged.text) && /width:\s*100%/.test(merged.w), JSON.stringify(merged));
@@ -83,12 +74,10 @@ try {
   const stopped = await cardSteps('demo-repo--glance-stopped');
   check('a stopped lane with open steps shows its true fraction', !!stopped && stopped.prog === true && /0\/2/.test(stopped.text) && !/width:\s*100%/.test(stopped.w), JSON.stringify(stopped));
   await shot('lanestruth-plan-closed');
-  // the same lane still lists its steps on the lane detail page
   await send('Page.navigate', { url: base + '/?demo=1&closed=1#/lane/demo-repo--glance-handled' }); await wait(1300);
   const stepRows = await ev('document.querySelectorAll(".steprow").length');
   check('the handled lane detail page still lists its steps', stepRows === 3, String(stepRows));
 
-  // ---------- the Glance toggle: hides the banner on the plan home, survives a reload ----------
   await send('Page.navigate', { url: base + '/?demo=1&closed=1#/plan/office-polish' }); await wait(1400);
   let g = await ev('window.__lanes.glance()');
   check('the glance banner starts on with the toggle pressed', (await bannerWord()) === 'Working' && g.glanceOn === true && (await ev('document.getElementById("glanceBtn").getAttribute("aria-pressed")')) === 'true', JSON.stringify({ bw: await bannerWord(), glanceOn: g.glanceOn }));
@@ -105,7 +94,6 @@ try {
   g = await ev('window.__lanes.glance()');
   check('the g key turns Glance back on', g.glanceOn === true && (await bannerWord()) === 'Working', JSON.stringify({ glanceOn: g.glanceOn, bw: await bannerWord() }));
 
-  // ---------- the same toggle hides the Control room banner ----------
   await send('Page.navigate', { url: base + '/?demo=1&closed=1' }); await wait(1600);
   check('the Control room banner shows while Glance is on', (await bannerWord()) === 'Needs you', String(await bannerWord()));
   check('the Control room Glance toggle is clickable', await clickSel('#glanceBtn'));

@@ -1,23 +1,15 @@
-// Contract check: lane control commands never guess their lane, and a lane never controls itself.
-// (A worker smoke-testing `ca stop` with no argument once stopped its own lane: findLane picked
-// "the only running lane".) stop, rm, kick, resume, ack and steer need an explicit lane; with
-// CA_IN_LANE set (the supervisor sets it for its server and worker) they refuse that same lane.
-// Read-only commands (tail, summary) keep the single-running-lane shortcut.
-// Fake lanes in a private registry: no CodeArts server, no paid model.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-lanecontrol-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_NO_UPDATE_CHECK: '1' };
 delete env.CA_IN_LANE;
 
-// One "running" lane: its supervisor pid is this check's own process, so it reads as alive.
 const repo = path.join(tmp, 'app'); const dir = path.join(repo, 'tasks', 'work.lane'); fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), '1. Do it. Commit.\n');
 const id = 'app--work';

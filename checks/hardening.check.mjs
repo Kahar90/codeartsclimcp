@@ -1,25 +1,14 @@
-// Contract check for lane hardening: problems a lead used to find by hand after 20+ minutes.
-//  (a) brief lint: `ca brief-check <repo> <task> [--json]` and the start of `ca lane` warn when the brief
-//      protects files ("do not edit/touch/change X") that reference files the brief changes, and when a
-//      CHECK line runs a file that does not exist. Warnings never block a lane.
-//  (b) helper guard: the runner owns tasks/<task>.lane/check.mjs; a worker that overwrites it gets it
-//      restored within seconds and is told not to edit runner files.
-//  (c) orphan guard: a supervisor whose repo was deleted (no .git) stops itself and its server.
-//  (d) step progress: only a commit for a NEW step resets the no-progress clock in the build phase
-//      (busywork commits like "wip: ..." do not), so NO_COMMIT_S still fires.
-// Fake CodeArts server, private registry, no paid model.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-hardening-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const env = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CA_NO_UPDATE_CHECK: '1', CODEARTS_EXE: process.execPath, NO_REVIEW: '1',
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '600', THINK_S: '0', LANE_TIMEOUT: '240' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,7 +29,6 @@ function makeRepo(name, { script = ['ok'], brief = 'Goal: one page.\n1. Write pa
   return repo;
 }
 
-// ---------- (a) brief lint ----------
 const lintFiles = {
   'src/core.mjs': 'export const x = 1;\n',
   'src/other.mjs': 'export const y = 2;\n',
@@ -74,7 +62,6 @@ async function scenLint() {
   return local;
 }
 
-// ---------- (b) helper guard ----------
 async function scenHelper() {
   const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
   const hRepo = makeRepo('helper', { script: ['commit:1+wait:3000+write:tasks/work.lane/check.mjs=console.log(1)+wait:15000', 'ok'] });
@@ -92,7 +79,6 @@ async function scenHelper() {
   return local;
 }
 
-// ---------- (c) orphan guard ----------
 async function scenOrphan() {
   const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
   const oRepo = makeRepo('orphan', { script: ['commit:1+wait:90000', 'ok'] });
@@ -106,7 +92,6 @@ async function scenOrphan() {
   return local;
 }
 
-// ---------- (d) step progress ----------
 async function scenBusy() {
   const local = []; const chk = (name, ok, info = '') => local.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
   const pRepo = makeRepo('busy', { script: ['commit:1+noise:1+wait:3000+noise:2+wait:3000+noise:3+wait:3000+noise:4+wait:20000', 'ok'],
@@ -120,7 +105,6 @@ async function scenBusy() {
   return local;
 }
 
-// The four end-to-end scenarios are independent (own repo, shared registry), so overlap them.
 const [lintL, helperL, orphanL, busyL] = await pool(4, [scenLint, scenHelper, scenOrphan, scenBusy]);
 results.push(...lintL, ...helperL, ...orphanL, ...busyL);
 

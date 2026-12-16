@@ -39,13 +39,11 @@ try {
     assert.ok(reads <= 2, 'registry reads ' + reads);
     assert.equal(git, 0);
   }
-  // Closed-plan membership is read fresh by the next command when a plan changes.
   assert.ok(closedPlanLanes().has('p0--check'));
   const planFile = path.join(tmp, 'p0', 'tasks', 'plan.json');
   fs.writeFileSync(planFile, JSON.stringify({ title: 'p0--check', lanes: [{ task: 'check' }], status: 'running' }));
   const future = new Date(Date.now() + 2000); fs.utimesSync(planFile, future, future);
   assert.equal(closedPlanLanes().has('p0--check'), false);
-  // A lane and plan registered after a previous scan show up on the next command.
   register(5);
   for (const fn of [() => cmdStatus(['--all', '--json']), () => cmdPlan(['list', '--json'])]) {
     reads = git = 0;
@@ -54,14 +52,12 @@ try {
     assert.ok(reads <= 2, 'fresh registry reads ' + reads);
     assert.equal(git, 0);
   }
-  // A throwing callback restores the outer scope; reads inside a scope stay cached.
   assert.throws(() => withRegistrySnapshot(() => { lanesSnapshot(); throw new Error('boom'); }), /boom/);
   const before = reads;
   const a = lanesSnapshot(), b = lanesSnapshot();
   assert.notEqual(a, b);
   assert.equal(reads - before, 2);
   withRegistrySnapshot(() => { assert.equal(lanesSnapshot(), lanesSnapshot()); });
-  // Plain status keeps the laneRow columns (compact tokens), never an object in the tokens column.
   const lines = [];
   console.log = s => { lines.push(String(s)); };
   cmdStatus(['--all']);

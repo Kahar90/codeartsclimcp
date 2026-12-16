@@ -1,23 +1,18 @@
-// Contract check for the explicit lane state machine (runner/lanestate.mjs), stage 1:
-// declared phases and transitions, a structured end { result, cause, detail } instead of regexes on
-// free text, one decision for the final result and exit code, one atomic terminal writer, and the
-// status contract rule that `attention` is true for exactly the lanes in the Needs you bucket.
-// Pure module calls plus one fake DEAD lane through `ca stop`; never starts CodeArts.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { pathToFileURL } from 'node:url';
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-lanestate-'));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const imp = async (f) => { try { return await import(pathToFileURL(path.join(ROOT, 'runner', f)).href); } catch (e) { check(`runner/${f} loads`, false, e.message); return null; } };
 const J = (v) => JSON.stringify(v);
 
 const LS = await imp('lanestate.mjs');
 const C = await imp('controls.mjs');
 
-// ---------- declared machine ----------
 if (LS) {
   check('exports PHASES, RESULTS, CAUSES', Array.isArray(LS.PHASES) && Array.isArray(LS.RESULTS) && Array.isArray(LS.CAUSES));
   for (const p of ['starting', 'build', 'gate', 'fix', 'review', 'backoff', 'restart', 'finished']) check(`phase ${p} is declared`, (LS.PHASES || []).includes(p));
@@ -32,7 +27,6 @@ if (LS) {
   check('finished is terminal', ['starting', 'build', 'gate', 'fix', 'review', 'backoff', 'restart'].every((p) => T('finished', p) === false));
   check('an unknown phase is illegal', T('build', 'dancing') === false);
 
-  // ---------- one decision for the final result ----------
   const D = LS.decideEnd || (() => ({}));
   const de = (o, result, exitCode, cause) => { const r = D(o) || {}; check(`decideEnd ${J(o)} -> ${result}/${exitCode}/${cause}`, r.result === result && r.exitCode === exitCode && r.cause === cause, J(r)); };
   de({ exitCode: 0 }, 'done', 0, 'ok');
@@ -49,7 +43,6 @@ if (LS) {
   de({ exitCode: 1, reason: 'repo not writable: tasks: EPERM' }, 'failed', 1, 'not-writable');
   de({ exitCode: 4, forcedResult: 'needs review', reason: 'the reviewed commit is no longer HEAD' }, 'needs review', 4, 'review');
 
-  // ---------- endOf: structured end first, legacy rules in one place ----------
   const E = LS.endOf || (() => undefined);
   const eo = (name, s, result, cause) => { const r = E(s) || {}; check(`endOf ${name} -> ${result}/${cause}`, r.result === result && r.cause === cause, J(r)); };
   check('endOf a running lane is null', E({ phase: 'build', result: null }) === null);
@@ -66,7 +59,6 @@ if (LS) {
   eo('done', { result: 'done', exitCode: 0 }, 'done', 'ok');
   eo('needs review', { result: 'needs review', exitCode: 4 }, 'needs review', 'review');
 
-  // ---------- one atomic terminal writer ----------
   const dir = path.join(tmp, 'lane'); fs.mkdirSync(dir, { recursive: true });
   const F = LS.finishLaneFile || (() => false);
   const live = { id: 'x', pid: 999999, phase: 'build', busy: true, result: null, activity: 'tool bash', phases: [{ phase: 'build', at: 1 }] };
@@ -83,7 +75,6 @@ if (LS) {
   let st2 = null; try { st2 = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch {}
   check('finishLaneFile never rewrites a finished lane', st2 && st2.result === 'done' && st2.end.cause === 'ok' && st2.finishedAt === 123 && st2.activity === 'done', J(st2));
 
-  // ---------- terminal paths: normal, signal, stop, killed and corrupt input ----------
   const Fn = LS.finishState || (() => null);
   const term = (name, s, end, verify) => {
     let out = null, threw = null;
@@ -116,7 +107,6 @@ if (LS) {
   check('finishLaneFile fails closed on an undeclared result', F(dir, { result: null, phase: 'build', busy: true }, { result: 'bogus' }) === false);
 }
 
-// ---------- labels come from the cause, never from a regex on free text ----------
 if (C) {
   const O = (s, health = s.result || 'running') => C.laneOutcome({ s, health });
   const authLike = { result: 'failed', exitCode: 1, reason: 'runner error: Cannot find module ./authsignal.mjs', phase: 'finished' };
@@ -128,7 +118,6 @@ if (C) {
   check('a lead stop reads "Stopped by lead"', O({ result: 'stopped', reason: 'stopped', end: { result: 'stopped', cause: 'lead-stop', detail: '' } }).label === 'Stopped by lead');
   check('a legacy lead stop still reads "Stopped by lead"', O({ result: 'stopped', reason: 'stopped' }).label === 'Stopped by lead');
 
-  // ---------- status contract: attention <=> Needs you bucket ----------
   const now = Date.now();
   const fx = [
     ['running', { phase: 'build', busy: true, activity: 'tool bash' }, true, 'running'],
@@ -159,7 +148,6 @@ if (C) {
   check('a worker question is not labelled plain Running', q.label !== 'Running', q.label);
 }
 
-// ---------- the writers use the machine ----------
 const src = (f) => { try { return fs.readFileSync(path.join(ROOT, 'runner', f), 'utf8'); } catch { return ''; } };
 const lane = src('lane.mjs'), cmds = src('commands.mjs'), ctl = src('controls.mjs');
 check('lane.mjs imports lanestate.mjs', /from '\.\/lanestate\.mjs'/.test(lane));
@@ -173,7 +161,6 @@ check('commands.mjs finishes DEAD lanes through finishLaneFile', (cmds.match(/fi
 check('controls.mjs reads no credentials from a reason regex', !/\/auth\/i\.test\(/.test(ctl));
 check('controls.mjs reads no lead stop from a reason regex', !/\/stopped\/i\.test\(/.test(ctl));
 
-// ---------- integration: ca stop on a DEAD lane ----------
 {
   const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
   const repo = path.join(tmp, 'repo'); const ldir = path.join(repo, 'tasks', 'dead.lane'); fs.mkdirSync(ldir, { recursive: true });

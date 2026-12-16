@@ -1,4 +1,3 @@
-// A long review must not consume the next fix phase's no-progress allowance.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

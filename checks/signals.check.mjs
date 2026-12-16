@@ -1,23 +1,15 @@
-// Contract check: worker decisions and actionable environment failures reach the lead in seconds,
-// and an unanswered decision is not silently cleared by an unrelated commit (steer or ack clears it).
-// Pure tests for runner/signals.mjs plus an end-to-end run against the fake CodeArts server.
-//  - decision: the worker asks for a lead input or permission with a finished reply text part; the
-//    runner records S.blocker kind "decision", ca wait returns exit 11 within 5 s and status --json
-//    shows blocked {kind, text}. A later unrelated step commit keeps the blocker; a steer clears it.
-//  - env: a failed tool part carries an actionable environment error (a refused commit, a missing
-//    tool): S.blocker kind "env", same wait/status path; `ca ack` clears it.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-signals-')));
 const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 const env = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CA_NO_UPDATE_CHECK: '1', CODEARTS_EXE: process.execPath,
   NO_REVIEW: '1', STEP_REVIEW: '0', CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '600', THINK_S: '0', LANE_TIMEOUT: '240' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -41,10 +33,8 @@ const state = (cwd) => { try { return JSON.parse(fs.readFileSync(path.join(cwd, 
 const until = async (f, ms) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(500); } };
 const prompts = (cwd) => { try { return fs.readFileSync(path.join(cwd, 'fake-prompts.log'), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x)); } catch { return []; } };
 const subjects = (cwd) => (spawnSync('git', ['log', '--format=%s'], { cwd, encoding: 'utf8' }).stdout || '').split(/\r?\n/).filter(Boolean);
-// Wait for the lane's live log to show the signal was recorded, so the e2e timing starts at the event.
 const waitBlocker = async (cwd, kind, ms) => until(() => { const s = state(cwd); return s && s.blocker && s.blocker.kind === kind ? s : null; }, ms);
 
-// ---------- pure ----------
 const S = await import(pathToFileURL(path.join(ROOT, 'runner', 'signals.mjs')).href);
 const sig = (t, extra) => S.classifySignal({ text: t, ...extra });
 check('pure decision: "Should I ..."', sig('Should I use SQLite or Postgres for storage?')?.kind === 'decision', JSON.stringify(sig('Should I use SQLite or Postgres for storage?')));
@@ -73,14 +63,12 @@ check('pure ignore: a quoted line', sig('> Should I use SQLite?') === null);
 check('pure ignore: a rhetorical question', sig('Why should I add a database for a static page? It is flat HTML.') === null);
 check('pure ignore: plain progress text', sig('done') === null && sig('') === null && sig('step 1 committed, moving on') === null);
 
-// ---------- decision end to end ----------
 async function scenDecision() {
   const { list, chk } = makeChk();
   const dRepo = makeRepo('decide', ['decide:Should I use SQLite or Postgres for storage?+commit:1+wait:20000', 'ok']);
   const dId = 'decide--work';
   let r = await ca(dRepo, ['lane', dRepo, 'work', '--detach']);
   chk('decision lane starts detached', r.status === 0, `${r.status} ${r.stderr.slice(0, 200)}`);
-  // Watch the state file for the event, then time ca wait from that moment: the alert latency.
   const dsig = await waitBlocker(dRepo, 'decision', 20000);
   const eventAt = dsig ? dsig.blocker.at : 0;
   r = await ca(dRepo, ['wait', dId, '--timeout', '40', '--quiet']);
@@ -104,7 +92,6 @@ async function scenDecision() {
   return list;
 }
 
-// ---------- env end to end ----------
 async function scenEnv() {
   const { list, chk } = makeChk();
   const eRepo = makeRepo('env', ['toolerr:fatal: Unable to create .git/index.lock: Permission denied+commit:1+wait:20000', 'ok']);
@@ -127,7 +114,6 @@ async function scenEnv() {
   return list;
 }
 
-// ---------- direct check invocation end to end ----------
 async function scenDirect() {
   const { list, chk } = makeChk();
   const cRepo = makeRepo('direct', ['bash:node checks/blocked.check.mjs+commit:1+wait:15000', 'ok']);
@@ -150,7 +136,6 @@ async function scenDirect() {
   return list;
 }
 
-// ---------- repeated tool failure end to end ----------
 async function scenRepfail() {
   const { list, chk } = makeChk();
   const fRepo = makeRepo('repfail', ['toolerr:AssertionError: expected 1 got 2+toolerr:AssertionError: expected 1 got 2+toolerr:AssertionError: expected 1 got 2+commit:1+wait:15000', 'ok']);
@@ -159,7 +144,6 @@ async function scenRepfail() {
   chk('repeat-fail lane starts detached', r.status === 0, `${r.status} ${r.stderr.slice(0, 200)}`);
   const fsig = await waitBlocker(fRepo, 'repeat-fail', 20000);
   chk('the same tool failing repeatedly with no progress raises a repeat-fail blocker', !!fsig && /bash/.test(fsig.blocker.text || ''), JSON.stringify(fsig && fsig.blocker));
-  // The lead answers from the blocker alone: it carries the tool's own error, not just the tool name.
   chk('the repeat-fail blocker says what the tool error was', !!fsig && String(fsig.blocker.text || '').split(': ').length >= 3, JSON.stringify(fsig && fsig.blocker));
   r = await ca(fRepo, ['wait', fId, '--timeout', '24', '--quiet']);
   const bl = lines(r.stdout, 'CA_BLOCKED');
@@ -173,7 +157,6 @@ async function scenRepfail() {
   return list;
 }
 
-// ---------- completed tool with a nonzero exit end to end ----------
 async function scenExitfail() {
   const { list, chk } = makeChk();
   const xRepo = makeRepo('exitfail', ['shfail:fatal: Unable to create .git/index.lock: Permission denied+commit:1+wait:15000', 'ok']);
@@ -193,7 +176,6 @@ async function scenExitfail() {
   return list;
 }
 
-// ---------- passing tool that quotes an error is NOT a false positive ----------
 async function scenExitok() {
   const { list, chk } = makeChk();
   const oRepo = makeRepo('exitok', ['shok:fatal: Permission denied was hit earlier but every test passes now+commit:1+wait:1000', 'ok']);
@@ -206,7 +188,6 @@ async function scenExitok() {
   return list;
 }
 
-// ---------- a question in a text part with no time.end is caught at idle ----------
 async function scenOpenreply() {
   const { list, chk } = makeChk();
   const pRepo = makeRepo('openreply', ['decideopen:Should I use SQLite or Postgres for storage?+commit:1', 'ok']);
@@ -220,7 +201,6 @@ async function scenOpenreply() {
   return list;
 }
 
-// ---------- early idle then completion end to end ----------
 async function scenStepsdone() {
   const { list, chk } = makeChk();
   const sRepo = makeRepo('stepsdone', ['commit:1', 'commit:2'], 2);
@@ -234,7 +214,6 @@ async function scenStepsdone() {
   return list;
 }
 
-// ---------- one step per idle turn, more steps than the continuation cap ----------
 async function scenSteps4() {
   const { list, chk } = makeChk();
   const fourRepo = makeRepo('steps4', ['commit:1', 'commit:2', 'commit:3', 'commit:4'], 4);
@@ -247,7 +226,6 @@ async function scenSteps4() {
   return list;
 }
 
-// ---------- exhausted continuation end to end ----------
 async function scenStepsstuck() {
   const { list, chk } = makeChk();
   const tRepo = makeRepo('stepsstuck', ['commit:1', 'ok', 'ok'], 2);
@@ -263,12 +241,10 @@ async function scenStepsstuck() {
   return list;
 }
 
-// Every end-to-end scenario is independent (own repo, shared registry), so overlap them.
 const [decL, envL, dirL, repL, xfL, okL, openL, sdL, s4L, stL] = await pool(4, [
   scenDecision, scenEnv, scenDirect, scenRepfail, scenExitfail, scenExitok, scenOpenreply, scenStepsdone, scenSteps4, scenStepsstuck,
 ]);
 
-// ---------- pure: direct check invocation and repeated failures ----------
 const directPure = []; {
   const chk = (name, ok, info = '') => directPure.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
   const dc = (cmd, o) => S.directCheckInvocation(cmd, o);
@@ -286,7 +262,6 @@ const directPure = []; {
   chk('pure tool key: the same tool and command collapse', S.toolKey('bash', { command: 'git commit -m  x' }) === S.toolKey('bash', { command: 'git commit -m x' }));
 }
 
-// ---------- pure: completed tools and nonzero exit (real CodeArts tool shape) ----------
 const toolFailPure = []; {
   const chk = (name, ok, info = '') => toolFailPure.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
   chk('pure toolFailureText: status error returns the error text', S.toolFailureText({ status: 'error', error: 'boom' }) === 'boom');
@@ -296,7 +271,6 @@ const toolFailPure = []; {
   chk('pure toolFailureText: exitCode at the top level is honored', S.toolFailureText({ status: 'completed', exitCode: 2, output: 'Cannot find module x' }).includes('Cannot find module'));
 }
 
-// ---------- pure: numbered steps without an explicit "step N:" commit ----------
 const stepsPure = []; {
   const chk = (name, ok, info = '') => stepsPure.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
   chk('pure steps: an explicit step commit marks that step done', JSON.stringify(S.uncommittedSteps([{ n: 1 }, { n: 2 }], [{ subject: 'step 1: thing 1' }])) === '[2]');

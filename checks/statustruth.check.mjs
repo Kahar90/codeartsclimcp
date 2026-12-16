@@ -1,25 +1,16 @@
-// Contract check for the shared status truth (docs/contracts/status.txt): every lane status carries
-// attention/steps/glyph, an acked stopped lane reads "Handled by lead", a closed plan's lanes are not
-// attention and its badge is the glance word, the close-reason prefixes are stripped, and the plan
-// patch can come from a file or stdin. Unit-tests laneOutcome, then drives the real CLI against fake
-// lane and plan files in a temp CA registry, like checks/planstate.check.mjs does.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-statustruth-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { pathToFileURL } from 'node:url';
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-statustruth-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const ca = (args, opts = {}) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT, ...opts }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 
-// The glance glyphs (status contract part 1).
 const W = '\u25CF', BANG = '!', X = '\u2715', CK = '\u2713', DASH = '\u2013';
 
-// ---------- (a) pure module: every laneOutcome carries attention/steps/glyph ----------
 let C = null;
 try { C = await import(pathToFileURL(path.join(ROOT, 'runner', 'controls.mjs')).href); } catch (e) { check('runner/controls.mjs loads', false, e.message); }
 if (C) {
@@ -58,7 +49,6 @@ if (C) {
   check('a lead-stopped lane reads "Stopped by lead"', lo({ s: { result: 'stopped', reason: 'stopped', activity: 'stopped by the lead' } }).label === 'Stopped by lead');
 }
 
-// ---------- (b) fake lanes and plans through the real CLI ----------
 const t = Date.now();
 const lane = (repoName, task, st) => {
   const repo = path.join(tmp, repoName); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
@@ -80,7 +70,6 @@ const plan = (repoName, body) => {
 const rowsOf = (out) => { try { return JSON.parse(out); } catch { return []; } };
 const rowOf = (rows, id) => rows.find((x) => x.lane === id) || {};
 
-// 1. ack of a stopped lane: before Stopped by lead, after Handled by lead with steps hide.
 lane('sbx', 'stop1', { result: 'stopped', reason: 'stopped', activity: 'stopped by the lead' });
 let rows = rowsOf(ca(['status', '--json', '--all']).out);
 const before = rowOf(rows, 'sbx--stop1').status || {};
@@ -91,12 +80,10 @@ rows = rowsOf(ca(['status', '--json', '--all']).out);
 const after = rowOf(rows, 'sbx--stop1').status || {};
 check('acked stopped lane reads "Handled by lead" with steps partial', after.key === 'handled' && after.label === 'Handled by lead' && after.steps === 'partial' && after.attention === false, JSON.stringify(after));
 
-// 1b. a done lane whose steps are open reports partial, never a forced complete.
 lane('dp', 'open', { result: 'done', verdict: 'ready', steps: 3, stepList: [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }], commitLog: [{ hash: 'h1', subject: 'step 1: a' }], commits: 1 });
 const drow = rowOf(rowsOf(ca(['status', '--json', '--all']).out), 'dp--open').status || {};
 check('a done lane with open steps reports steps partial, not complete', drow.key === 'done' && drow.steps === 'partial', JSON.stringify(drow));
 
-// 2. a closed plan's lanes are never attention, and its badge is the glance word.
 lane('cp', 'bad', { result: 'checks failing', reason: 'checks failing: x (exit 1)' });
 lane('cp', 'ok', { result: 'done', gates: [{ gate: 'git clean', ok: true }, { gate: 'node --check a.mjs', ok: true }] });
 plan('cp', { title: 'closed', status: 'done', now: '', waves: [{ name: 'W', lanes: ['bad', 'ok'] }], lanes: [{ task: 'bad' }, { task: 'ok' }] });
@@ -110,14 +97,12 @@ check('plan.badge tone and glyph match the glance state', !!(cp.badge && cp.badg
 const srows = rowsOf(ca(['status', '--json', '--all']).out);
 check('closed-plan lane bucket is not attention in ca status', rowOf(srows, 'cp--bad').bucket !== 'attention', String(rowOf(srows, 'cp--bad').bucket));
 
-// 3. a closed plan's glance detail drops a leading "Closed:" or "Done:".
 plan('cr', { title: 'cr', status: 'done', now: 'Closed: demo placeholder', waves: [{ name: 'W', lanes: ['a'] }], lanes: [{ task: 'a' }] });
 plan('cd', { title: 'cd', status: 'done', now: 'Done: shipped', waves: [{ name: 'W', lanes: ['a'] }], lanes: [{ task: 'a' }] });
 const byId = Object.fromEntries(rowsOf(ca(['plan', 'list', '--json']).out).map((p) => [p.id, p]));
 check('closed plan strips a leading "Closed:"', byId.cr && byId.cr.glance && byId.cr.glance.detail === 'demo placeholder', JSON.stringify(byId.cr && byId.cr.glance));
 check('closed plan strips a leading "Done:"', byId.cd && byId.cd.glance && byId.cd.glance.detail === 'shipped', JSON.stringify(byId.cd && byId.cd.glance));
 
-// 4. ca plan update takes the patch from a file or stdin (PowerShell splits a JSON argument on spaces).
 const ptFile = plan('pt', { title: 'pt', status: 'running', waves: [], lanes: [] });
 const patchFile = path.join(tmp, 'patch1.json'); fs.writeFileSync(patchFile, JSON.stringify({ title: 'from file' }));
 let r = ca(['plan', 'update', 'pt', '--patch-file', patchFile]);

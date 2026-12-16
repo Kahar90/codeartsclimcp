@@ -1,26 +1,14 @@
-// Contract check for the foreground model budget: the pure predicate (runner/reviewbudget.mjs) and
-// its wiring in runner/lane.mjs maybeStepReview. Unit part first, then an end-to-end lane run against
-// the fake CodeArts server (checks/lib/fake-codearts.cjs) with a fake same-model peer.
-//
-// Proves: an OPTIONAL early step review is NOT started while another alive, unfinished, non-queued
-// builder/fix holds the same shared model (and it publishes a bounded deferred reason); once the peer
-// stops, the next eligible early review coalesces every unreviewed step (nothing was dropped); the
-// mandatory independent final review still runs and reports ready; a lone lane keeps its step review.
-// The fake peer is a registry registration plus a live sleeper pid, injected only in this test.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { shouldDeferStepReview, stepReviewBlockers } from '../runner/reviewbudget.mjs';
 import { guard, settle } from './lib/exit.mjs';
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const { results, check } = checks(300);
 
-// ---------- unit: the pure predicate ----------
 assert.equal(shouldDeferStepReview({model:'maas/flash',selfId:'self',lanes:[{id:'peer',alive:true,s:{phase:'build',models:{build:'maas/flash'}}}]}),true,'foreground builder on same model takes priority');
 assert.equal(shouldDeferStepReview({model:'maas/flash',selfId:'self',lanes:[{id:'peer',alive:true,s:{phase:'review',models:{build:'maas/flash',review:'maas/glm'}}}]}),false,'finished builder no longer consumes build quota');
 assert.equal(shouldDeferStepReview({model:'maas/flash',selfId:'self',lanes:[{id:'self',alive:true,s:{phase:'build',models:{build:'maas/flash'}}}]}),false,'single lane retains immediate step review');
@@ -32,13 +20,11 @@ for (const [model, build] of [['maas/deepseek-v4.1-flash', 'maas/deepseek-v4.1-f
 }
 assert.equal(shouldDeferStepReview({ model:'other/deepseek-v4.1-flash', selfId:'self', lanes:[{ id:'peer', alive:true, s:{ phase:'build', models:{ build:'maas/deepseek-v4.1-flash-fast' } } }] }), false, 'same model name on a different provider does not imply shared quota');
 
-// realistic extra peers: queued lanes reserve nothing, fix phases do, and bad input fails closed.
 check('a queued same-model peer holds no builder slot', shouldDeferStepReview({ model:'maas/flash', selfId:'self', lanes:[{ id:'peer', alive:true, s:{ phase:'build', activity:'queued: 3 builders on maas/flash', models:{ build:'maas/flash' } } }] }) === false);
 check('a same-model peer in a fix phase reserves the model', shouldDeferStepReview({ model:'maas/flash', selfId:'self', lanes:[{ id:'peer', alive:true, s:{ phase:'fix', models:{ build:'maas/flash' } } }] }) === true);
 check('a malformed or unreadable peer reserves nothing (fail closed)', shouldDeferStepReview({ model:'maas/flash', selfId:'self', lanes:[{ id:'peer', alive:true }, null, { id:'x', alive:true, s:null }] }) === false);
 check('stepReviewBlockers names the blocking peer, model and phase', JSON.stringify(stepReviewBlockers({ model:'maas/flash', selfId:'self', lanes:[{ id:'peer', alive:true, s:{ phase:'build', models:{ build:'maas/flash' } } }] })) === JSON.stringify([{ id:'peer', model:'maas/flash', phase:'build' }]));
 
-// ---------- end to end: a fake same-model peer defers the optional step review ----------
 const STEP_MODEL = 'huaweicloud-maas/flash-budget';
 const REVIEW_MODEL = 'huaweicloud-maas/glm-review';
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-reviewbudget-')));
@@ -60,8 +46,6 @@ fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), 'Goal: four pages.\n1. Wri
 const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
 g('init', '-q'); g('add', '-A'); g('-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init');
 
-// The fake peer: a registry entry plus a builder-phase state whose pid is a real live process, so the
-// lane's lanes()/alive() see an alive, unfinished, non-queued same-model builder. No real lane runs.
 const peerDir = path.join(tmp, 'peer-lane'); fs.mkdirSync(peerDir);
 const peerRepo = path.join(tmp, 'peer-repo'); fs.mkdirSync(peerRepo);
 const peerId = 'peer-repo--build';
@@ -79,9 +63,6 @@ const lane = spawn(process.execPath, [CA, 'lane', repo, 'work'], { cwd: repo, en
 children.push(lane); guard({ children: [lane] });
 const laneDone = new Promise((res) => lane.on('close', (c) => res(c)));
 
-// Poll the live state until the deferred marker appears (the peer still holds the quota), then let the
-// peer finish and let the lane run to completion. The marker persists while deferred, so a 300ms poll
-// always catches it; nothing is asserted on intermediate timing except the deferred window itself.
 let deferredSeen = null, peerDoneAt = null; const t0 = Date.now();
 while (lane.exitCode === null && Date.now() - t0 < 90000) {
   const st = readState();

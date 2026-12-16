@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-mcpreads-'));
 const reg = path.join(tmp, 'registry');
 fs.mkdirSync(reg, { recursive: true });

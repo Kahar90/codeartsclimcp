@@ -1,21 +1,17 @@
-// Check for the Lanes glance surfaces: starts `ca dash` on a free port and drives ?demo=1 in headless
-// Chrome over CDP. Asserts the banner state on both routes, the ?glance= overrides, the tab title
-// prefix, a data: favicon and the one-shot plan-glance notification.
-// Usage: node checks/glancelanes.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP glancelanes: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -46,7 +42,6 @@ try {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await size(1280, 800);
 
-  // ---------- Control room: the worst open glance, needs-you, with the plan link ----------
   await send('Page.navigate', { url: base + '/?demo=1' }); await wait(1600);
   let b = await banner();
   check('the Control room banner shows the worst open glance, needs-you', !!b && b.state === 'needs-you' && b.word === 'Needs you', JSON.stringify(b && { state: b.state, word: b.word }));
@@ -56,22 +51,17 @@ try {
   check('the Control room banner links to the worst plan', !!b && b.link === '#/plan/string-utils', b && b.link);
   await shot('glance-lanes-needs-you');
 
-  // ---------- plan home: the plan's own glance, working, with the lanes bar ----------
   await send('Page.navigate', { url: base + '/?demo=1#/plan/office-polish' }); await wait(1600);
   b = await banner();
   check('the plan home banner shows the plan glance, working', !!b && b.state === 'working' && b.word === 'Working', JSON.stringify(b && { state: b.state, word: b.word }));
   check('a working glance draws the thin lanes bar', !!b && b.track === true, JSON.stringify(b && { track: b.track }));
   check('the plans rail puts a glance dot before each plan name', (await ev('document.querySelectorAll("#railBody .glance-dot").length')) === 2, String(await ev('document.querySelectorAll("#railBody .glance-dot").length')));
-  // The banner must never cover a required control (the lane step disclosure). Scroll it into view like a
-  // user would (font metrics differ per OS, so a fixed fold line is not a contract), then the point at its
-  // centre must be the disclosure itself, not the banner.
   const stepGeom = await ev('(function(){const b=document.querySelector("[data-steps]");b.scrollIntoView({block:"center"});const r=b.getBoundingClientRect();const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);const h=document.querySelector("#glanceBanner");const hr=h&&h.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,top:Math.round(r.top),ih:innerHeight,bannerH:hr&&Math.round(hr.height),own:!!hit&&(hit===b||b.contains(hit))};})()');
   check('the plan banner never covers the first step disclosure', !!stepGeom && stepGeom.y > 0 && stepGeom.y < stepGeom.ih && stepGeom.own, JSON.stringify(stepGeom));
   await click(stepGeom.x, stepGeom.y); await wait(400);
   check('a raw viewport click still opens the step disclosure under the banner', (await ev('document.querySelector("[data-steps]").getAttribute("aria-expanded")')) === 'true');
   await shot('glance-lanes-working');
 
-  // ---------- the ?glance= override forces the first plan's glance ----------
   for (const st of ['done', 'failed', 'quiet']) {
     await send('Page.navigate', { url: `${base}/?demo=1&glance=${st}#/plan/office-polish` }); await wait(1500);
     b = await banner();
@@ -79,7 +69,6 @@ try {
     await shot(`glance-lanes-${st}`);
   }
 
-  // ---------- tab title prefix and the data: favicon ----------
   await send('Page.navigate', { url: base + '/?demo=1#/plan/string-utils' }); await wait(1500);
   let t = await ev('document.title');
   check('the plan home title starts with the needs-you glyph and count', /^! Needs you \(\d+\) - String utils for sandbox$/.test(t || ''), t);
@@ -90,7 +79,6 @@ try {
   const g = await ev('window.__lanes.glance()');
   check('window.__lanes.glance() returns state, word, detail, title and favicon', !!g && g.state === 'needs-you' && g.word === 'Needs you' && typeof g.detail === 'string' && g.title === t && String(g.favicon).startsWith('data:image/png'), JSON.stringify(g && { state: g.state, word: g.word, title: g.title, favicon: String(g.favicon).slice(0, 20) }));
 
-  // ---------- one notification when a plan's glance turns done, never on first load ----------
   await send('Page.navigate', { url: base + '/?demo=1' }); await wait(1400);
   await ev('(function(){window.__notes=[];function N(t,o){window.__notes.push({title:t,tag:o&&o.tag});}N.permission="granted";try{window.Notification=N;}catch(e){}return true;})()');
   check('the notification stub is installed', (await ev('typeof window.Notification === "function" && window.Notification.permission === "granted"')) === true);

@@ -1,22 +1,17 @@
-// End-to-end check for the Office view fit and one-truth status work: the room fills the stage (it
-// covers the stage, or the blurred #roomfill backs any leftover), every
-// station sprite and label inside the stage, the sign covering none of them, the header pill matching the
-// sign, the glance toggle, and the server-shaped lane clips. Starts `ca dash`, drives /office in headless
-// Chrome over CDP. Usage: node checks/officefit.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP officefit: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -26,7 +21,6 @@ let sock = null;
 const finish = (code) => settle({ socket: sock, children: [chrome, dash], code });
 guard({ children: [chrome, dash] });
 const timer = setTimeout(() => { console.log('FAIL timeout after 180 s'); finish(1); }, 180000);
-// A rect is inside another when its box sits within, allowing one pixel of rounding.
 const inside = (r, s, tol = 1) => !!r && !!s && r.x >= s.x - tol && r.y >= s.y - tol && r.x + r.w <= s.x + s.w + tol && r.y + r.h <= s.y + s.h + tol;
 const overlaps = (a, b) => !!a && !!b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 try {
@@ -50,14 +44,11 @@ try {
   const glance = () => ev('window.__office && window.__office.glance()');
   const state = () => ev('window.__office && window.__office.state()');
   const surf = () => ev(`(function(){var s=document.getElementById("glanceSign"),g=document.getElementById("glanceGlow"),b=document.getElementById("glanceBubble");return { sign:!!(s&&!s.hidden), glow:!!(g&&!g.hidden), bubble:!!(b&&!b.hidden) };})()`);
-  // The blurred room copy that backs any stage area the room cannot cover, so no flat dark band shows.
   const fillShown = () => ev('(function(){var f=document.getElementById("roomfill");if(!f)return false;var r=f.getBoundingClientRect();return getComputedStyle(f).display!=="none"&&r.width>0&&r.height>0;})()');
 
-  // Make sure a previous run's toggle choice cannot hide the sign for the fit shots.
   await nav(base + '/office?demo=1&still=1');
   await ev('localStorage.setItem("ca.glance","on")');
 
-  // Step 1 + 2 + 3: the whole room and every station fit at each desktop size, and the sign clears them.
   const sizes = [[1920, 945], [1536, 864], [1366, 768], [1280, 720], [2560, 1440], [2560, 1080]];
   for (const [w, h] of sizes) {
     await size(w, h);
@@ -66,7 +57,6 @@ try {
     if (!L || !L.stage) { check(`${w}x${h}: layout hook`, false, JSON.stringify(L)); continue; }
     const covers = inside(L.stage, L.room);
     if (w / h > 2) {
-      // Ultra-wide: covering would push a station off the stage, so the blurred #roomfill backs the leftover.
       check(`${w}x${h}: room covers the stage or #roomfill shows`, covers || (await fillShown()), JSON.stringify({ room: L.room, stage: L.stage }));
     } else {
       check(`${w}x${h}: room covers the stage (no band)`, covers, JSON.stringify({ room: L.room, stage: L.stage }));
@@ -83,8 +73,6 @@ try {
     await shot(`fit-${w}x${h}`);
   }
 
-  // Step 3: one truth - the header pill word equals the sign word, lanes with open steps show their real
-  // fraction (no forced full bar for merged/handled) and a fully done lane shows t/t with a check.
   await size(1280, 800);
   await nav(base + '/office?demo=closed&still=1');
   const gc = await glance();
@@ -94,7 +82,6 @@ try {
   const sc = await state();
   const partialLanes = new Set((sc && sc.lanes || []).filter((l) => l.steps === 'partial').map((l) => l.id));
   const completeLanes = new Set((sc && sc.lanes || []).filter((l) => l.steps === 'complete').map((l) => l.id));
-  // The plate text lives on layout().stations (state().stations has no sub): read it there so this can fail.
   const lc = await ev('window.__office.layout()');
   const partialSubs = [], completeSubs = [];
   for (const s of (lc && lc.stations) || []) {
@@ -106,7 +93,6 @@ try {
   check('demo=closed: a fully done lane shows t/t with a check', completeSubs.length >= 1 && completeSubs.every((x) => /8\s*\/\s*8/.test(x.sub)), JSON.stringify({ completeSubs }));
   await shot('fit-closed');
 
-  // Step 4: the glance toggle hides and shows the sign, glow and bubble, keeps title and favicon, survives a reload.
   await nav(base + '/office?demo=done&still=1');
   const g0 = await glance();
   check('toggle: button present with aria-pressed', (await ev('(function(){var b=document.getElementById("glanceToggle");return b?b.getAttribute("aria-pressed"):null;})()')) === 'true');
@@ -126,7 +112,6 @@ try {
   check('toggle: the g key turns it back on', !!g3 && g3.glanceOn === true && !!s3 && s3.sign && s3.glow && s3.bubble, g3 && JSON.stringify({ on: g3.glanceOn, sign: s3 && s3.sign }));
   await ev('localStorage.setItem("ca.glance","on")');
 
-  // Step 5: server-shaped lane statuses pick the clip (work / idle / blocked), not a fallback to idle.
   await nav(base + '/office?demo=clips&still=1');
   const sk = await state();
   const want = { 'office-scene': 'work', 'office-review': 'idle', 'office-sprites': 'blocked' };

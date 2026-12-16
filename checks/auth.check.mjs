@@ -1,17 +1,13 @@
-// Contract check for `ca auth`: stdin save, the one-shot local form (token, save, exit), --wait,
-// --status never printing values. Uses a temp CA_CREDENTIALS file; never touches real keys.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { readCredsAt } from '../runner/auth.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
+import { checks, CA, ROOT } from './lib/fakelane.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-auth-'));
 const cred = path.join(tmp, 'sub', 'credentials.json');
-// A fake ModelArts MaaS endpoint so the MaaS key in this check verifies locally (never a real key).
 const fakeMaas = http.createServer((req, res) => {
   const ok = req.url.endsWith('/models') && req.headers.authorization === 'Bearer mk-333';
   res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
@@ -20,7 +16,7 @@ const fakeMaas = http.createServer((req, res) => {
 await new Promise((r) => fakeMaas.listen(0, '127.0.0.1', r));
 const env = { ...process.env, CA_CREDENTIALS: cred, CA_DASH: '0', MAAS_BASE_URL: `http://127.0.0.1:${fakeMaas.address().port}/openai/v1` };
 const ca = (args, input = '') => { const r = spawnSync(process.execPath, [CA, 'auth', ...args], { env, encoding: 'utf8', input, timeout: 30000 }); return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 200) : ''}`);
+const { results, check } = checks(200);
 const rd = () => readCredsAt(cred);
 
 let r = ca(['--stdin'], 'export CODEARTS_CLI_AK=ak-111\nCODEARTS_CLI_SK="sk-222"\nOTHER=x\n');
@@ -34,7 +30,6 @@ check('--status reports set keys without values', st.ready === true && st.keys.C
 r = ca([]);
 check('ca auth with keys present does not open a form', r.code === 0 && /ready/.test(r.out), r.out);
 
-// one-shot form
 r = ca(['--force', '--no-open', '--json']); const f = JSON.parse(r.out);
 check('form starts on 127.0.0.1 with a long token and returns at once', /^http:\/\/127\.0\.0\.1:\d+\/t\/[\w-]{20,}$/.test(f.url) && f.opened === false, r.out);
 const page = await (await fetch(f.url)).text();

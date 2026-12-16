@@ -1,14 +1,12 @@
-// Contract check for the Pixel Workshop asset route and kit files (no browser).
-// Usage: node checks/assets.check.mjs
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const A = path.join(ROOT, 'runner', 'assets');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const m = JSON.parse(fs.readFileSync(path.join(A, 'sprites.json'), 'utf8'));
 for (const role of ['lead', 'builder', 'artist', 'reviewer']) {
   const r = m.roles[role];

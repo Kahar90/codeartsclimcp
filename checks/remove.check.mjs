@@ -1,28 +1,19 @@
-// Contract check for deleting lanes and plans (fake lanes, never starts CodeArts): `ca rm` kills a
-// lane's supervisor and codearts server, unregisters it and drops its lane logs while keeping the
-// brief; `ca plan rm` deletes the plan's lanes and marks the plan removed; `--keep-lanes` leaves the
-// lanes; the dashboard POST routes and the MCP tools expose the same. Private registry, temp dirs.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-remove-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-remove-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
+const { results, check } = checks(240);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-// Every process this check starts is tracked so the finally block can never leave one behind.
 const spawned = [];
 const spawnSleeper = () => { const p = spawn(process.execPath, ['-e', 'setTimeout(()=>{},600000)'], { detached: true, stdio: 'ignore' }); p.unref(); spawned.push(p); guard({ children: [p] }); return p; };
 // A child of this check that another process killed stays a zombie on Linux and macOS until this
-// process reaps it, and kill(pid, 0) still succeeds on a zombie: wait for its exit event instead.
 const exited = (p, ms = 5000) => new Promise((res) => {
   if (p.exitCode !== null || p.signalCode !== null) return res(true);
   const t = setTimeout(() => res(false), ms); p.once('exit', () => { clearTimeout(t); res(true); });
@@ -43,7 +34,6 @@ function fakeLane(base, task, extra) {
 }
 
 try {
-  // ---- 1. a finished lane: ca rm drops its registry, final copy, dir and log; keeps the brief ----
   const fin = fakeLane(repo, 'done1', {});
   fs.mkdirSync(path.join(reg, 'final'), { recursive: true });
   fs.writeFileSync(path.join(reg, 'final', `${fin.id}.json`), JSON.stringify({ id: fin.id, dir: fin.dir, repo, task: 'done1', s: {} }));
@@ -58,7 +48,6 @@ try {
   check('ca status no longer lists the removed lane', !new RegExp(fin.id).test(ca(['status', '--all']).out));
   check('ca rm on an unknown lane exits 2', ca(['rm', 'no-such-lane']).code === 2);
 
-  // ---- 2. a running lane: ca rm kills the supervisor and the codearts server it recorded ----
   const runDir = path.join(repo, 'tasks', 'run.lane'); fs.mkdirSync(runDir, { recursive: true });
   fs.writeFileSync(path.join(repo, 'tasks', 'run.md'), '1. a. Commit.\n');
   const sup = spawnSleeper(); const srv = spawnSleeper();
@@ -71,7 +60,6 @@ try {
   check('ca rm kills the codearts server process', await exited(srv), `pid ${srv.pid}`);
   check('ca rm removes the running lane', !fs.existsSync(path.join(reg, 'sbx--run.json')) && !fs.existsSync(runDir));
 
-  // ---- 3. a plan listing two lanes: ca plan rm deletes the lanes and marks the plan removed ----
   const prepo = path.join(tmp, 'planrepo'); fs.mkdirSync(path.join(prepo, 'tasks'), { recursive: true });
   fakeLane(prepo, 'p1', {}); fakeLane(prepo, 'p2', {});
   const planFile = path.join(prepo, 'tasks', 'plan.json');
@@ -83,7 +71,6 @@ try {
   check('ca plan rm keeps the plan.json but marks it removed', fs.existsSync(planFile) && JSON.parse(fs.readFileSync(planFile, 'utf8')).removed === true);
   check('ca plan list no longer shows the removed plan', !/Removable plan/.test(ca(['plan', 'list']).out));
 
-  // ---- 4. ca plan rm --keep-lanes only unregisters, the lanes stay ----
   fakeLane(prepo, 'k1', {}); fakeLane(prepo, 'k2', {});
   fs.writeFileSync(planFile, JSON.stringify({ title: 'Keep plan', status: 'running', waves: [{ name: 'W1', lanes: ['k1', 'k2'] }], lanes: [{ task: 'k1' }, { task: 'k2' }] }));
   ca(['plan', planFile]);
@@ -91,7 +78,6 @@ try {
   check('ca plan rm --keep-lanes leaves the lanes registered', fs.existsSync(path.join(reg, 'planrepo--k1.json')) && fs.existsSync(path.join(reg, 'planrepo--k2.json')), r.out.trim());
   check('ca plan rm --keep-lanes unregisters only the plan', !fs.existsSync(path.join(reg, 'plans', 'planrepo.json')));
 
-  // ---- 5. the dashboard POST API: same behaviour over HTTP, JSON content-type required ----
   const port = await freePort();
   const dash = spawn(process.execPath, [CA, 'dash', String(port)], { stdio: 'ignore', env }); spawned.push(dash); guard({ children: [dash] });
   let up = false; for (let i = 0; i < 60 && !up; i++) { await wait(250); try { up = (await fetch(`http://127.0.0.1:${port}/api/lanes`)).ok; } catch {} }
@@ -116,7 +102,6 @@ try {
   const rp404 = await post('/api/plans/nope/remove', '{}');
   check('HTTP plan remove 404 on an unknown id', rp404.status === 404, `status ${rp404.status}`);
 
-  // ---- 6. MCP tools/list exposes ca_rm and ca_plan_rm as destructive ----
   const mcp = spawn(process.execPath, [CA, 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] }); spawned.push(mcp); guard({ children: [mcp] });
   let buf = ''; const waiters = new Map();
   mcp.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; let m; try { m = JSON.parse(line); } catch { continue; } if (m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });

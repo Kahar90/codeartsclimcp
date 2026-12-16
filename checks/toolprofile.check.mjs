@@ -1,21 +1,14 @@
-// Contract check for the opt-in per-lane core tool profile (CA_TOOL_PROFILE=core). It drives
 // Server.api against a mocked fetch, so no CodeArts server is started and no loopback network is
-// used (it runs inside the worker sandbox). Covers the profile off/on paths, explicit caller
-// denies, the per-server cache and its reset on restart, malformed or unavailable metadata, the
-// prompt_async-only scope, and that neither the outgoing request nor the caller's body is mutated.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Server } from '../runner/server.mjs';
 import { CORE_TOOLS, profileMode, parseToolIds, applyCoreProfile } from '../runner/toolprofile.mjs';
+import { ROOT } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
 const deepEq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// The live backend exposes about 80 tools; every id here that is not core must be denied. The
-// duplicate future_tool proves duplicate ids collapse to a single deny entry.
 const DEFAULT_IDS = ['bash', 'read', 'glob', 'grep', 'edit', 'write', 'apply_patch', 'question', 'task', 'skill', 'webfetch', 'future_tool', 'future_tool'];
 const NON_CORE_IN_IDS = ['task', 'skill', 'webfetch', 'future_tool'];
 
@@ -46,7 +39,6 @@ const mock = (opts = {}) => {
 const throws = async (fn) => { try { await fn(); return { threw: false, msg: '' }; } catch (e) { return { threw: true, msg: e.message }; } };
 
 try {
-  // ---- 1. no profile (unset) and full: exact previous request, no metadata fetch, no mutation ----
   for (const value of [undefined, 'full']) {
     const label = value === undefined ? 'unset' : value;
     const s = server(); const und = setProfile(value); const calls = mock();
@@ -59,7 +51,6 @@ try {
     check(`profile ${label}: caller body not mutated`, JSON.stringify(body) === snapshot);
   }
 
-  // ---- 2. core: deny every non-core id, never touch core ids, keep the other fields ----
   {
     const s = server(); const und = setProfile('core'); const calls = mock();
     const body = { agent: 'plan', parts: [{ type: 'text', text: 'review' }] };
@@ -73,7 +64,6 @@ try {
     check('core: caller body is not mutated and gets no tools field', !Object.hasOwn(body, 'tools'));
   }
 
-  // ---- 3. core keeps explicit caller denies and other fields, and still denies non-core ----
   {
     const s = server(); const und = setProfile('core'); const calls = mock();
     const body = { agent: 'build', parts: [{ type: 'text', text: 'go' }], tools: { task: false, skill: false, grep: false, webfetch: true, mcp: true } };
@@ -87,7 +77,6 @@ try {
     check('core: caller body and its tools object are not mutated', JSON.stringify(body) === snapshot);
   }
 
-  // ---- 4. cache: fetched once per private server; restart clears it and refetches ----
   {
     const s = server(); const und = setProfile('core'); const calls = mock();
     try {
@@ -104,7 +93,6 @@ try {
     check('server start() clears the tool metadata, so a real restart refetches', /resetToolProfile\(\)/.test(start));
   }
 
-  // ---- 5. malformed or unavailable metadata fails visibly and sends no prompt ----
   for (const [name, opts] of [
     ['non-array metadata', { idsBody: '{"ids":["bash","task"]}' }],
     ['array with a non-string id', { idsBody: JSON.stringify(['bash', 42, 'task']) }],
@@ -118,7 +106,6 @@ try {
     check(`malformed: ${name} sends no prompt`, calls.requests.length === 0, JSON.stringify(calls.requests));
   }
 
-  // ---- 6. an unknown profile fails visibly instead of bypassing an explicit setting ----
   {
     const s = server(); const und = setProfile('weird'); const calls = mock();
     const r = await throws(() => s.api('POST', '/session/abc/prompt_async', post));
@@ -126,7 +113,6 @@ try {
     check('unknown profile fails visibly and nothing is fetched or sent', r.threw && /unknown CA_TOOL_PROFILE/.test(r.msg) && calls.ids === 0 && calls.requests.length === 0, r.msg);
   }
 
-  // ---- 7. the profile applies to prompt_async only ----
   {
     const s = server(); const und = setProfile('core'); const calls = mock();
     try { await s.api('GET', '/global/health'); await s.api('POST', '/session', { title: 't' }); await s.api('POST', '/session/a/abort', {}); }
@@ -135,7 +121,6 @@ try {
     check('profile leaves other request bodies untouched', calls.requests.every((r) => !Object.hasOwn(r.body || {}, 'tools')));
   }
 
-  // ---- 8. the pure helpers ----
   check('CORE_TOOLS is exactly the coding set', deepEq([...CORE_TOOLS], ['bash', 'read', 'glob', 'grep', 'edit', 'write', 'apply_patch', 'question']));
   check('profileMode: unset/blank/full mean no profile, core opts in, anything else is unknown',
     profileMode(undefined) === 'full' && profileMode('') === 'full' && profileMode('  FULL ') === 'full' && profileMode('full') === 'full' && profileMode('core') === 'core' && profileMode('weird') === 'unknown');

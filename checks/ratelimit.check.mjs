@@ -1,42 +1,21 @@
-// End-to-end check of the lane supervisor against a fake CodeArts server (checks/lib/fake-codearts.cjs):
-// rate limits (CodeArts retries a 429, then aborts the turn) are waited out on their own budget
-// instead of using up MAX_RETRIES; past RATE_WAIT_S they count as normal interruptions; a sign-in
-// error in the server log ends the lane with exit 3. Private registry and settings, no real CodeArts.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-rate-')));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
-const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
-const base = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath, NO_REVIEW: '1',
-  CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', RATE_BACKOFF_S: '1', LANE_TIMEOUT: '240' };
-async function lane(name, script, extra = {}) {
-  const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
-  fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));
-  fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
-  fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-turns.log\n');
-  fs.writeFileSync(path.join(repo, 'tasks', 'probe.md'), 'Reply done.\n');
-  const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
-  g('init', '-q'); g('add', '-A'); g('-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init');
+import { harness, ROOT, CA } from './lib/fakelane.mjs';
+const { tmp, results, check, base, lane } = harness('ca-rate-', { max: 240, env: { RATE_BACKOFF_S: '1' } });
+const timed = async (name, script, env = {}) => {
   const t0 = Date.now();
-  const r = await run(process.execPath, [CA, 'lane', repo, 'probe'], { cwd: repo, env: { ...base, ...extra }, timeout: 200000 });
-  let st = null; try { st = JSON.parse(fs.readFileSync(path.join(repo, 'tasks', 'probe.lane', 'state.json'), 'utf8')); } catch {}
-  const turns = (() => { try { return fs.readFileSync(path.join(repo, 'fake-turns.log'), 'utf8').trim().split(/\r?\n/); } catch { return []; } })();
-  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), st, turns, ms: Date.now() - t0 };
-}
+  const r = await lane(name, 'Reply done.\n', script, env, {}, { task: 'probe' });
+  let turns = []; try { turns = fs.readFileSync(path.join(r.repo, 'fake-turns.log'), 'utf8').trim().split(/\r?\n/).filter(Boolean); } catch {}
+  return { ...r, turns, ms: Date.now() - t0 };
+};
 
-// Every scenario is independent (own repo, shared registry), so start them all first and await the pool.
 const [rateThenOk, rateForever, netThenOk, badKeys] = await pool(4, [
-  () => lane('rate-then-ok', ['rate', 'rate', 'rate', 'rate', 'ok'], { MAX_RETRIES: '3' }),
-  () => lane('rate-forever', ['rate'], { MAX_RETRIES: '0', RATE_WAIT_S: '3' }),
-  () => lane('net-then-ok', ['net', 'ok'], { MAX_RETRIES: '0' }),
-  () => lane('bad-keys', ['auth']),
+  () => timed('rate-then-ok', ['rate', 'rate', 'rate', 'rate', 'ok'], { MAX_RETRIES: '3' }),
+  () => timed('rate-forever', ['rate'], { MAX_RETRIES: '0', RATE_WAIT_S: '3' }),
+  () => timed('net-then-ok', ['net', 'ok'], { MAX_RETRIES: '0' }),
+  () => timed('bad-keys', ['auth']),
 ]);
 
 let r = rateThenOk;
@@ -52,7 +31,6 @@ check('it did not loop forever (under 60 s)', r.ms < 60000, `${r.ms} ms`);
 r = netThenOk;
 check('a network error waits for the network and resumes without using a retry (MAX_RETRIES 0, lane DONE)', r.code === 0 && r.st?.result === 'done' && r.turns.length === 2, `${r.code} ${r.st?.result} ${r.turns.join(',')} ${r.out.split(/\r?\n/).filter((l) => /network|===/.test(l)).slice(-3).join(' | ')}`);
 
-// --detach returns only when the lane is running (an immediate wait finds it), and reports a lane that cannot start
 {
   const repo = path.join(tmp, 'detach'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));

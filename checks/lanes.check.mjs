@@ -1,20 +1,18 @@
-// End-to-end check for the Lanes dashboard: starts `ca dash` on a free port, drives /?demo=1 in headless Chrome over CDP.
-// Usage: node checks/lanes.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { findChrome, chromeProfileDir, chromeFlags } from './lib/chrome.mjs';
 import { guard, settle } from './lib/exit.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const chromePath = findChrome();
 if (!chromePath) { console.log('SKIP lanes: no Chrome found (set CHROME_PATH)'); process.exit(0); }
 const out = path.resolve(process.argv[2] || path.join(ROOT, 'checks', 'out')); fs.mkdirSync(out, { recursive: true });
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + info : ''}`);
+const { results, check } = checks(1000000000);
 const dashPort = await freePort(); const cdpPort = await freePort();
 const dash = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dashPort)], { stdio: 'ignore', env: { ...process.env, CA_DASH: '0' } });
 const base = `http://127.0.0.1:${dashPort}`;
@@ -41,19 +39,13 @@ try {
   const type = (text) => send('Input.insertText', { text });
   const center = (sel) => ev(`(function(){const el=document.querySelector('${sel}');if(!el)return null;const r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
   const clickSel = async (sel) => {
-    // Scroll the target into view first, including when the sticky action bar (#bar) covers it: the
-    // page is taller than the viewport, so a raw coordinate click on an off-screen button or one
-    // hidden under the bar (evidence tabs, quick-steer chips, lane cards) would miss. A target counts
-    // as ready only when it is inside the viewport and the topmost element at its centre is itself.
     const c = await ev(`(function(){const el=document.querySelector('${sel}');if(!el)return null;const r=el.getBoundingClientRect();const cx=r.left+r.width/2,cy=r.top+r.height/2;const over=(cx>=0&&cy>=0&&cx<=innerWidth&&cy<=innerHeight)?document.elementFromPoint(cx,cy):null;const clear=!!over&&(over===el||el.contains(over));if(!clear)el.scrollIntoView({block:'center',inline:'center'});const r2=el.getBoundingClientRect();return {x:r2.left+r2.width/2,y:r2.top+r2.height/2};})()`);
     if (!c) return false; await click(c.x, c.y); return true;
   };
   await send('Runtime.enable');
   // CI runners often have system animations off (prefers-reduced-motion: reduce), which correctly turns
-  // the step effects off: pin motion on so the checks are deterministic; reduced motion is tested on its own.
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 
-  // ---------- Control room (the default route): what needs me, what runs, finished, ended ----------
   await size(1280, 800);
   await send('Page.navigate', { url: base + '/?demo=1' }); await wait(1000);
   await ev('try{["ca-cr-filter","ca-cr-project","ca-cr-group","ca-cr-open","ca-cr-seen"].forEach((k)=>localStorage.removeItem(k))}catch{}');
@@ -98,7 +90,6 @@ try {
   check('no horizontal overflow in the Control room at 390 px', cr?.overview != null && (await ev('document.documentElement.scrollWidth <= document.documentElement.clientWidth')) === true, JSON.stringify({ overflowX: cr?.overflowX }));
   await shot('lanes-control-room-phone');
 
-  // ---------- plan home (explicit route now that #/ is the Control room) ----------
   await size(1280, 800); await send('Page.navigate', { url: base + '/?demo=1#/plan/office-polish' }); await wait(1800);
   const text = await ev('document.body.innerText');
   check('demo fixture renders the first plan', /Office view polish: sprites and layout/.test(text || ''));
@@ -136,7 +127,6 @@ try {
   check('lane context row expands', (await ev('(function(){const b=document.querySelector("[data-ctx=gates]");const body=b.parentElement.querySelector(".ctxbody");return b.getAttribute("aria-expanded")==="true" && body.style.display!=="none" && body.innerText.length>0;})()')) === true);
   await ev('history.back()'); await wait(700);
   check('history.back returns to the plan', (await ev('location.hash')) === hash0);
-  // step-done flash: ?advance=1 finishes office-layout step 1 six seconds after load
   await send('Page.navigate', { url: base + '/?demo=1&advance=1#/lane/demo-repo--office-layout' }); await wait(1500);
   check('no step flashes on first load', (await ev('document.querySelectorAll(".steprow.flash").length')) === 0);
   let flashed = ''; for (let i = 0; i < 80 && !flashed; i++) { await wait(250); flashed = await ev('document.querySelector(".steprow.flash .n")?.innerText || ""'); }
@@ -148,11 +138,9 @@ try {
   let sawFlash = false; for (let i = 0; i < 24; i++) { await wait(500); if ((await ev('document.querySelectorAll(".steprow.flash").length')) > 0) { sawFlash = true; break; } }
   check('reduced motion skips the flash', !sawFlash);
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-  // desktop action bar: sticky at the scrollport bottom, opaque, 80 px of pad above it
   await size(1586, 992); await send('Page.navigate', { url: base + '/?demo=1#/lane/demo-repo--office-layout' }); await wait(1500);
   const bar = JSON.parse(await ev('(function(){const b=document.getElementById("bar"),p=document.querySelector(".pad.has-bar"),v=document.getElementById("view");if(!b)return "{}";const r=b.getBoundingClientRect();const cs=getComputedStyle(b);return JSON.stringify({pos:cs.position,bg:cs.backgroundColor,top:Math.round(r.top),bottom:Math.round(r.bottom),ih:window.innerHeight,pad:p?getComputedStyle(p).paddingBottom:"",vpad:getComputedStyle(v).paddingBottom});})()') || '{}');
   check('desktop action bar pins to the scrollport bottom', bar.pos === 'sticky' && bar.bottom === bar.ih && bar.pad === '80px' && bar.vpad === '0px' && bar.bg !== 'rgba(0, 0, 0, 0)', JSON.stringify(bar));
-  // demo lookups: the short task name resolves like the server; transcript prefix; continues line
   await send('Page.navigate', { url: base + '/?demo=1#/lane/office-layout' }); await wait(1300);
   const sn = JSON.parse(await ev('(function(){const o=document.getElementById("out");const t=o?o.innerText:"";const ls=t.split("\\n").filter(Boolean);return JSON.stringify({h1:document.querySelector(".idrow h1")?.innerText||"",steps:document.querySelectorAll(".steprow").length,cont:document.querySelector(".cont-line")?.innerText||"",lines:ls.length,head:ls[0]||""});})()') || '{}');
   check('short task name resolves the lane and its steps', sn.h1 === 'office-layout' && sn.steps === 7, JSON.stringify(sn));
@@ -163,7 +151,6 @@ try {
   check('wave chevron sits left of the wave title', ph.chevFirst === true, JSON.stringify(ph));
   check('wave lane card shows the continues line under the model line', ph.cont === 'Run 2 · continues office-v2 (paused at 6/8)', ph.cont);
   check('lead band is labelled Lead now', ph.who === 'Lead now', ph.who);
-  // second plan: collapsing the wave and expanding it again keeps an open step disclosure open
   await send('Page.navigate', { url: base + '/?demo=1#/plan/string-utils' }); await wait(1300);
   check('second plan opens its step disclosure', await clickSel('[data-steps="demo-repo--string-utils"]'));
   await wait(600);
@@ -175,7 +162,6 @@ try {
   await clickSel('.chev'); await wait(300);
   s = await st();
   check('wave expand keeps the step disclosure open', s?.plan?.waves?.[0]?.collapsed === false && s?.plan?.waves?.[0]?.lanes?.[0]?.stepsOpen === true && (await ev('document.querySelectorAll(".steplist li").length')) === 4, JSON.stringify(s?.plan?.waves?.[0]));
-  // lane transcript: follow live, scroll position, tabs, steer draft
   await send('Page.navigate', { url: base + '/?demo=1#/lane/demo-repo--office-layout' }); await wait(1500);
   s = await st();
   check('follow live defaults on', s?.lane?.follow === true && s?.lane?.tab === 'log', JSON.stringify({ follow: s?.lane?.follow, tab: s?.lane?.tab }));
@@ -214,7 +200,6 @@ try {
   await ev('location.hash = "#/lane/demo-repo--office-layout"'); await wait(1300);
   s = await st();
   check('returning to the lane restores the steer draft', s?.lane?.id === 'demo-repo--office-layout' && s?.lane?.draft === 'keep the phone counts inside the viewport' && (await ev('document.getElementById("msg")?.value')) === 'keep the phone counts inside the viewport', JSON.stringify({ draft: s?.lane?.draft }));
-  // steer on a finished lane: inline error, text kept
   await ev('location.hash = "#/lane/demo-repo--path-join"'); await wait(1300);
   await clickSel('#msg'); await type('steer a finished lane'); await wait(200);
   let steer = null;
@@ -224,7 +209,6 @@ try {
   }
   s = await st();
   check('steer on a finished lane shows the inline error and keeps the text', !!steer && steer.err === 'lane not running' && steer.msg === 'steer a finished lane' && s?.lane?.draft === 'steer a finished lane', JSON.stringify(steer));
-  // phone width: counts fit, no overflow, both routes
   await size(390, 844); await send('Page.navigate', { url: base + '/?demo=1#/plan/office-polish' }); await wait(1600);
   const pc = await ev('(function(){const r=document.getElementById("counts").getBoundingClientRect();return {left:Math.round(r.left),right:Math.round(r.right),w:window.innerWidth};})()');
   s = await st();
@@ -235,7 +219,6 @@ try {
   s = await st();
   check('no horizontal overflow on the phone lane detail', s?.overflowX === false, JSON.stringify({ overflowX: s?.overflowX }));
   await shot('lanes-phone-detail');
-  // tokens and lane controls (step 4-7)
   await size(1280, 800); await send('Page.navigate', { url: base + '/?demo=1#/lane/demo-repo--office-layout' }); await wait(1500);
   s = await st();
   const trowSum = await ev('[...document.querySelectorAll(".tokrow")].reduce((a,r)=>a+(+r.dataset.total||0),0)');
@@ -263,7 +246,6 @@ try {
   await clickSel('#bar .notebox [data-note-send]');
   let resCtl = null; for (let i = 0; i < 30 && !resCtl; i++) { await wait(150); resCtl = await ev('(window.__lanes.state().controls||[]).find(c=>c.action==="resume")'); }
   check('resume note flow logs body.note', !!resCtl && resCtl.body?.note === 'pick up where you left off', JSON.stringify(resCtl));
-  // plan home: token total and a one-click suggested action on the stuck card
   await ev('location.hash = "#/plan/string-utils"'); await wait(1300);
   s = await st();
   check('plan home shows a plan token total', typeof s?.plan?.tokens === 'number' && s.plan.tokens > 0, String(s?.plan?.tokens));
@@ -274,18 +256,15 @@ try {
   await clickSel('.lane-card .notebox [data-note-send]');
   let planKick = null; for (let i = 0; i < 30 && !planKick; i++) { await wait(150); planKick = await ev('(window.__lanes.state().controls||[]).find(c=>c.action==="kick" && c.body && c.body.text==="retry the stuck turn")'); }
   check('one-click on the stuck card logs a kick without changing the route', !!planKick && (await ev('location.hash')) === '#/plan/string-utils', JSON.stringify(planKick));
-  // quick steering fills the draft only
   await ev('location.hash = "#/lane/demo-repo--office-layout"'); await wait(1300);
   const chipTxt = await ev('(function(){const c=document.querySelector("#quickSteers .qchip");return c?c.title:"";})()');
   const chipN = await ev('document.querySelectorAll("#quickSteers .qchip").length');
   await clickSel('#quickSteers .qchip'); await wait(250);
   s = await st();
   check('quick steering chips render and a click fills the steer draft', chipN === 5 && !!chipTxt && s?.quickSteers === 5 && s?.lane?.draft === chipTxt && (await ev('document.getElementById("msg").value')) === chipTxt, JSON.stringify({ chipN, chipTxt, draft: s?.lane?.draft }));
-  // / without demo and with an empty registry shows the onboarding panel
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-lanes-empty-'));
   const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
   const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
-  // A temp credentials file with fake keys plus CA_CREDENTIALS_ONLY keeps POST /api/auth off the real keys.
   const cred = path.join(tmp, 'credentials.json'); fs.writeFileSync(cred, JSON.stringify({ CODEARTS_CLI_AK: 'check-ak', CODEARTS_CLI_SK: 'check-sk' }));
   const dash2Port = await freePort();
   dash2 = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'dash', String(dash2Port)], { stdio: 'ignore', env: { ...process.env, CA_SETTINGS: settings, CA_REGISTRY: reg, CA_CREDENTIALS: cred, CA_CREDENTIALS_ONLY: '1', CA_DASH: '0', CODEX_HOME: path.join(tmp, 'codex') } });
@@ -293,33 +272,24 @@ try {
   let up2 = false; for (let i = 0; i < 40 && !up2; i++) { await wait(250); try { up2 = (await fetch(`http://127.0.0.1:${dash2Port}/api/lanes`)).ok; } catch {} }
   await send('Page.navigate', { url: `http://127.0.0.1:${dash2Port}/` }); await wait(1800);
   check('/ without demo and an empty registry shows the onboarding panel', up2 && (await ev('!!document.getElementById("onboard")')) === true, `up=${up2}`);
-  // the first-run test hook: the panel state, the setup prompt and the manual command.
-  // The panel paints at once with "checking this machine..." and fills its rows in when
-  // /api/doctor answers (it runs `codearts --version` and a few probes), so poll for the rows
-  // instead of sampling once: a fixed wait races the doctor on a slower machine.
   let onb = null;
   for (let i = 0; i < 40; i++) { onb = await ev('window.__lanes.onboard && window.__lanes.onboard()'); if (onb && Array.isArray(onb.rows) && onb.rows.length >= 5) break; await wait(250); }
   check('the onboard hook reports the panel', !!onb && onb.shown === true, JSON.stringify(onb && { shown: onb.shown, fails: onb.fails, warns: onb.warns }));
   check('the onboard hook exposes the setup prompt with INSTALL.md', !!onb && typeof onb.prompt === 'string' && onb.prompt.includes('INSTALL.md'), onb && onb.prompt);
   check('the onboard hook lists every doctor row with a status', !!onb && Array.isArray(onb.rows) && onb.rows.length >= 5 && onb.rows.every((r) => r.name && ['ok', 'warn', 'fail'].includes(r.status)), JSON.stringify(onb && onb.rows));
-  // clicking a harness chip swaps the manual command
   check('the codex chip is clickable', await clickSel('.onb-hchip[data-harness="codex"]'));
   await wait(200);
   const onbCmdNow = await ev('window.__lanes.onboard && window.__lanes.onboard().cmd');
   const onbHarnessNow = await ev('window.__lanes.onboard && window.__lanes.onboard().harness');
   check('clicking the codex chip changes the manual command', typeof onbCmdNow === 'string' && onbCmdNow.includes('--harness codex') && onbHarnessNow === 'codex', String(onbCmdNow));
-  // every doctor row name and its status chip keep at least 4 px apart
   const gaps = await ev('[...document.querySelectorAll("#onb-doctor .onb-row")].map((r)=>{const n=r.querySelector(".onb-name").getBoundingClientRect(),c=r.querySelector(".onb-chip").getBoundingClientRect();return {gap:c.left-n.right, overlap:n.right>c.left&&n.left<c.right&&n.bottom>c.top&&n.top<c.bottom};})');
   check('every doctor row name and chip do not overlap and keep a >=4 px gap', Array.isArray(gaps) && gaps.length > 0 && gaps.every((g) => !g.overlap && g.gap >= 4), JSON.stringify(gaps));
-  // at 1280x900 the sidebar never scrolls sideways
   await size(1280, 900); await wait(300);
   const rail = await ev('(function(){const r=document.getElementById("rail");return {sw:r.scrollWidth,cw:r.clientWidth};})()');
   check('the sidebar does not scroll horizontally at 1280x900', !!rail && rail.sw <= rail.cw, JSON.stringify(rail));
-  // at 390x844 nothing in the panel runs past the viewport
   await size(390, 844); await wait(400);
   const wide = await ev('[...document.querySelectorAll("#onboard *")].filter((el)=>el.getBoundingClientRect().right>document.documentElement.clientWidth+1).map((el)=>el.tagName+"."+el.className)');
   check('no element in the panel is wider than the phone viewport', Array.isArray(wide) && wide.length === 0, JSON.stringify(wide && wide.slice(0, 4)));
-  // POST /api/auth answers JSON (never a reset); the temp credentials keep the real keys out
   let authRes = null;
   try {
     const r = await fetch(`http://127.0.0.1:${dash2Port}/api/auth`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });

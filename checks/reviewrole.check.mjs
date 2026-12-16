@@ -1,16 +1,9 @@
-// Contract check for the scoped independent reviewer role (runner/reviewrole.mjs + its wiring in
-// runner/server.mjs). It exercises the pure config transform and the environment wrapper (no I/O, no
-// dependency), then captures what a fake private server is actually started with: the check writes a
-// tiny fake `codearts serve`, starts the real Server, and reads back the runner's own redacted
-// CA_DUMP_ENV, proving the role and the mutation denies reach the spawned child while provider
-// secrets stay redacted. No CodeArts server and no model are ever used.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { reviewRoleConfig, reviewRoleEnv, reviewRoleMode, REVIEW_ROLE_MUTATION_TOOLS } from '../runner/reviewrole.mjs';
+import { ROOT } from './lib/fakelane.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 240) : ''}`);
 const deepEq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -18,8 +11,6 @@ const throws = (fn) => { try { fn(); return { threw: false, msg: '' }; } catch (
 const denies = (perm) => perm && REVIEW_ROLE_MUTATION_TOOLS.every((t) => perm[t] === 'deny');
 const noMutationAllow = (perm) => perm && REVIEW_ROLE_MUTATION_TOOLS.every((t) => perm[t] !== 'allow' && perm[t] !== true);
 
-// The supplied base mirrors a real OPENCODE_CONFIG_CONTENT: a custom provider with credentials, the
-// builder agent, and the plan agent with its own model, options and permissions.
 const base = {
   provider: { fixture: { npm: '@ai-sdk/openai-compatible', options: { apiKey: 'fixture-only' }, models: { 'glm-5.3': {} } } },
   agent: {
@@ -29,7 +20,6 @@ const base = {
 };
 
 try {
-  // ---- 1. config preservation and caller immutability ----
   {
     const snapshot = JSON.stringify(base);
     const out = reviewRoleConfig(base);
@@ -47,7 +37,6 @@ try {
     check('output builds new objects (no aliasing of agent/plan/permission)', out !== base && out.agent !== base.agent && out.agent.plan !== base.agent.plan && out.agent.plan.permission !== base.agent.plan.permission);
   }
 
-  // ---- 2. permission forms ----
   {
     const absent = reviewRoleConfig({ agent: { plan: { model: 'm' } } });
     check('permission absent: the four denies are added and no wildcard is invented', denies(absent.agent.plan.permission) && !Object.hasOwn(absent.agent.plan.permission, '*'));
@@ -64,7 +53,6 @@ try {
     for (const permission of ['bogus', '', null]) check('invalid coarse permission is rejected', throws(() => reviewRoleConfig({ agent: { plan: { permission } } })).threw);
   }
 
-  // ---- 3. environment wrapper: default path, preservation, immutability ----
   {
     const env = { PATH: 'x', KEEP: '1', CUSTOM_PROVIDER_KEYS: 'fixture', OPENCODE_CONFIG_CONTENT: JSON.stringify(base) };
     const before = env.OPENCODE_CONFIG_CONTENT;
@@ -82,7 +70,6 @@ try {
     check('an absent config gets a scoped role config instead of failing', cfg2 && /reviewer/i.test(cfg2.agent.plan.prompt) && denies(cfg2.agent.plan.permission));
   }
 
-  // ---- 4. native escape hatch, unknown value, malformed explicit config ----
   {
     const env = { CA_REVIEW_ROLE: 'native', OPENCODE_CONFIG_CONTENT: 'RAW-CONFIG', KEEP: '1' };
     const w = reviewRoleEnv(env);
@@ -111,7 +98,6 @@ try {
     check('reviewRoleConfig treats an absent config as empty', denies(reviewRoleConfig().agent.plan.permission));
   }
 
-  // ---- 5. wiring: the role is scoped to the private Server start, not to caEnv or user config ----
   {
     const src = fs.readFileSync(path.join(ROOT, 'runner', 'server.mjs'), 'utf8');
     const start = src.slice(src.indexOf('async start()'), src.indexOf('async api('));
@@ -123,11 +109,9 @@ try {
     check('global caEnv/user config is untouched (role is server-start scoped only)', !/reviewRole/.test(common));
   }
 
-  // ---- 6. fake private-server capture: the actual spawned child env carries the role ----
   {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-reviewrole-'));
     const repo = path.join(tmp, 'repo'); fs.mkdirSync(repo, { recursive: true });
-    // A tiny fake `codearts serve` (node runs this file): answer health, then idly serve {}.
     fs.writeFileSync(path.join(repo, 'serve'),
       "const http=require('node:http');const p=Number(process.argv[process.argv.indexOf('--port')+1]);" +
       "http.createServer((q,s)=>{if(String(q.url).endsWith('/global/health')){s.writeHead(200,{'content-type':'application/json'});s.end(JSON.stringify({healthy:true,version:'fake-1'}));return;}" +

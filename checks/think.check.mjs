@@ -1,21 +1,13 @@
-// Contract check for the "thinking without doing" watchdog (no browser, never starts CodeArts):
-// 1. runner/watchdog.mjs exports a pure decision function thinkStall(...).
-// 2. `ca status --json` reports health "thinking (<age>, no tool call)" for a busy lane with no
-//    tool call or answer text for THINK_S, using fake lanes in a private CA_REGISTRY.
-// 3. runner/ca.mjs wires it in (abort + resume with a nudge) and documents THINK_S.
-// 4. The dashboards colour "thinking" as a warning.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 200) : ''}`);
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
 
-// ---- 1. pure decision function ----
+const { results, check } = checks(200);
+
 let W = null; try { W = await import(pathToFileURL(path.join(ROOT, 'runner', 'watchdog.mjs')).href); } catch (e) { check('runner/watchdog.mjs loads', false, e.message); }
 if (W) {
   check('watchdog.mjs exports thinkStall', typeof W.thinkStall === 'function');
@@ -38,9 +30,7 @@ if (W) {
   check('progress age exported for status', typeof W.progressAge === 'function' && Math.abs(W.progressAge({ turnStartAt: T - 60 * min, lastToolAt: T - 5 * min, lastTextAt: T - 7 * min, now: T }) - 5 * min) < 1000);
 }
 
-// ---- 2. ca status health for fake running lanes ----
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-think-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+const { tmp, reg, settings } = sandbox('ca-think-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const repo = path.join(tmp, 'demo-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 const now = Date.now();
@@ -66,7 +56,6 @@ check('old state without progress fields still works', ['running', 'quiet', 'STA
 const txt = spawnSync(process.execPath, [CA, 'status'], { env, encoding: 'utf8', timeout: 60000 }).stdout || '';
 check('plain ca status shows the thinking health', /demo-repo--ponder\s+attention\s+thinking \(25m/.test(txt), txt.split('\n').find((l) => l.includes('ponder')));
 
-// ---- 3. wiring in the runner ----
 const src = runnerSource();
 check('ca.mjs imports watchdog.mjs', /from ['"]\.\/watchdog\.mjs['"]/.test(src));
 check('ca.mjs reads THINK_S with default 480', /THINK_S['"]\s*,\s*480/.test(src));
@@ -79,7 +68,7 @@ check('watchdog.mjs is shipped by package.json', (() => { try { const p = JSON.p
 // ---- 4. dashboards ----
 const office = fs.readFileSync(path.join(ROOT, 'runner', 'office.html'), 'utf8');
 check('office.html loads /assets/workshop.js', /<script src="\/assets\/workshop\.js">/.test(office));
-const sandbox = {
+const ctx = {
   window: {},
   document: { hidden: true, addEventListener: () => {} },
   localStorage: { getItem: () => null, setItem: () => {} },
@@ -87,9 +76,9 @@ const sandbox = {
   Image: function () {}, fetch: () => Promise.reject(new Error('offline')),
   performance: { now: () => 0 }, requestAnimationFrame: () => 0,
 };
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(path.join(ROOT, 'runner', 'assets', 'workshop.js'), 'utf8'), sandbox, { filename: 'workshop.js' });
-const thinking = sandbox.window.CAUI && sandbox.window.CAUI.status('thinking');
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(ROOT, 'runner', 'assets', 'workshop.js'), 'utf8'), ctx, { filename: 'workshop.js' });
+const thinking = ctx.window.CAUI && ctx.window.CAUI.status('thinking');
 check('CAUI.status("thinking").key === "warn"', !!thinking && thinking.key === 'warn', thinking && thinking.key);
 const dash = fs.readFileSync(path.join(ROOT, 'runner', 'dash.html'), 'utf8');
 check('dash.html styles "thinking" as a warning', /thinking/.test(dash));

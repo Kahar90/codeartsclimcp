@@ -1,14 +1,11 @@
-// Contract check for the check runner: tools/run-checks.mjs must not report a false green when a
-// filter matches nothing. It copies the real runner into an isolated temp tree (a fake tools/ plus
-// a fake checks/) so it exercises the actual implementation without recursing into the real suite.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { checks, ROOT } from './lib/fakelane.mjs';
+
 const runnerSrc = path.join(ROOT, 'tools', 'run-checks.mjs');
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 260) : ''}`);
+const { results, check } = checks(260);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-checkrunner-'));
 try {
@@ -20,14 +17,12 @@ try {
   fs.writeFileSync(path.join(checksDir, 'beta.check.mjs'), "console.log('PASS beta');\n");
   fs.writeFileSync(path.join(checksDir, 'not-a-check.txt'), 'ignored\n');
   // Inner runs never emit GitHub annotations: this check echoes their output, and on CI the inner
-  // "::error" lines for the deliberately failing zeta check would show up as real failures.
   const innerEnv = { ...process.env }; delete innerEnv.GITHUB_ACTIONS;
   const run = (args) => { const r = spawnSync(process.execPath, [path.join('tools', 'run-checks.mjs'), ...args], { cwd: tmp, env: innerEnv, encoding: 'utf8', timeout: 60000 }); return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
 
   let r = run(['alpha']);
   check('matching filter runs the matching check and exits 0', r.code === 0 && /ok\s+alpha\.check\.mjs/.test(r.out) && !/beta\.check\.mjs/.test(r.out) && /checks: 1 passed, 0 failed/.test(r.out), `code ${r.code} ${r.out}`);
 
-  // A browser check (it imports lib/chrome.mjs) is skipped by the fast default run and included by --full.
   fs.writeFileSync(path.join(checksDir, 'web.check.mjs'), "// import './lib/chrome.mjs'\nconsole.log('PASS web');\n");
   r = run([]);
   check('the default run skips browser checks and says so', r.code === 0 && /ok\s+alpha/.test(r.out) && /ok\s+beta/.test(r.out) && !/web\.check/.test(r.out) && /1 browser checks skipped/.test(r.out), r.out);

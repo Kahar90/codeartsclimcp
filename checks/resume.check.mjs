@@ -1,22 +1,16 @@
-// Contract check for paused lanes, `ca lane --resume` and plan "continues" (fake lanes, never starts CodeArts).
-// A lane that hits LANE_TIMEOUT is paused (exit 5), not failed; old "failed (timeout)" states read as paused;
-// a plan lane with "continues": "<task>" shows the older lane as continued.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
 import { guard, settle } from './lib/exit.mjs';
 import { runnerSource } from './lib/runner-src.mjs';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-resume-'));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg, { recursive: true });
+import { checks, CA, ROOT, sandbox } from './lib/fakelane.mjs';
+
+const { tmp, reg, settings } = sandbox('ca-resume-', false);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { env, encoding: 'utf8', timeout: 60000, cwd: ROOT }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' }; };
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 200) : ''}`);
+const { results, check } = checks(200);
 
 const repo = path.join(tmp, 'demo-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: repo }); spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
@@ -43,7 +37,6 @@ const src = runnerSource();
 check('timeout ends as paused in the runner', /reason === 'timeout' \? 'paused'/.test(src));
 check('resume keeps the base commit', /resumed && resumed\.start/.test(src));
 
-// plan "continues": the older lane reads as continued and its wave is not "attention"
 fs.writeFileSync(path.join(repo, 'tasks', 'second.md'), '1. a. Commit.\n');
 const plan = path.join(repo, 'tasks', 'plan.json');
 fs.writeFileSync(plan, JSON.stringify({ title: 'p', lanes: [{ task: 'first' }, { task: 'second', continues: 'first' }], waves: [{ name: 'W1', lanes: ['first'] }, { name: 'W2', lanes: ['second'] }] }));
@@ -61,7 +54,6 @@ try {
   check('successor carries the earlier run', second && second.continues && second.continues[0].task === 'first' && second.runs === 2, JSON.stringify(second && { c: second.continues, runs: second.runs }));
 } finally { await settle({ children: [dash], code: 0 }); }
 
-// shared UI labels
 const ctx = { window: {}, document: { addEventListener() {}, hidden: false }, localStorage: { getItem() { return null; }, setItem() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }), performance, requestAnimationFrame: () => 0, fetch: () => Promise.reject(new Error('x')), Image: function () {} };
 vm.createContext(ctx); vm.runInContext(fs.readFileSync(path.join(ROOT, 'runner', 'assets', 'workshop.js'), 'utf8'), ctx);
 const S = (h) => ctx.window.CAUI.status(h);

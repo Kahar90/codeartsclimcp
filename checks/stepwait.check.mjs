@@ -1,24 +1,8 @@
-// Contract check for `ca wait --steps` and MCP ca_wait {steps, after}: the lead is woken when a lane commits
-// a new step (to look at it, screenshot UI files and steer early) instead of only when the lane ends.
-// End to end against the fake CodeArts server (checks/lib/fake-codearts.cjs); private registry, no real CodeArts.
-//  - exit 10 + one `CA_STEP {...}` line per lane with new commits: lane, commits (the new count, the next
-//    --after), new [{hash, subject, step}], files (changed by the new commits), ui (any html/css/js/ts(x)/
-//    jsx/vue/svelte/svg/png file)
-//  - --after N (or lane=N) sets the baseline; without it the baseline is the count when the wait starts
-//  - a lane result wins over a step event; plain `ca wait` (no --steps) is unchanged
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CA = path.join(ROOT, 'runner', 'ca.mjs');
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-stepwait-')));
-const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
-const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, JSON.stringify({ security: { trustedFolders: [] } }));
-const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
-const env = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath, NO_REVIEW: '1',
-  CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', LANE_TIMEOUT: '240', FAKE_STEP_GAP_MS: '8000', CA_MCP_WAIT_CAP_S: '20' };
+import { CA, ROOT, harness, finish } from './lib/fakelane.mjs';
+const { tmp, results, check, base: env } = harness('ca-stepwait-', { env: { FAKE_STEP_GAP_MS: '8000', CA_MCP_WAIT_CAP_S: '20' } });
 const repo = path.join(tmp, 'site'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));
 fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(['steps:1,2', 'ok']));
@@ -50,7 +34,6 @@ check('a bad --after value is a usage error (exit 2)', w.status === 2, `${w.stat
 w = run(['help'], 10000);
 check('ca help mentions wait --steps', /--steps/.test(w.stdout + w.stderr));
 
-// MCP: ca_wait {steps, after} on a second lane
 const repo2 = path.join(tmp, 'site2'); fs.mkdirSync(path.join(repo2, 'tasks'), { recursive: true });
 for (const f of ['serve', 'fake-script.json', '.gitignore']) fs.copyFileSync(path.join(repo, f), path.join(repo2, f));
 fs.copyFileSync(path.join(repo, 'tasks', 'pages.md'), path.join(repo2, 'tasks', 'pages.md'));
@@ -77,8 +60,4 @@ try {
 } finally { srv.kill(); }
 run(['wait', id, 'site2--pages', '--timeout', '90', '--quiet']);
 
-for (const l of results) console.log(l);
-const fails = results.filter((l) => l.startsWith('FAIL')).length;
-console.log(`\n${results.length - fails}/${results.length} passed`);
-try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
-process.exit(fails ? 1 : 0);
+finish(results, tmp);
