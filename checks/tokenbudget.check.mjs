@@ -34,6 +34,8 @@ try {
   const capped = lane('capped', ['commit:1+spend:400000+wait:20000'], { TOKEN_BUDGET: '100000' });
   check('over the budget the lane pauses with exit 5', capped.r.status === 5 && capped.state.result === 'paused', `exit ${capped.r.status} result ${capped.state.result}`);
   check('the summary names TOKEN_BUDGET and --resume', /TOKEN_BUDGET 100000/.test(capped.out) && /--resume/.test(capped.out), capped.out.split('\n').filter((l) => /paused/.test(l)).join(' | '));
+  const cached = lane('cached', ['commit:1+spend:10000/400000+wait:20000'], { TOKEN_BUDGET: '100000' });
+  check('cache reads do not count toward the budget', cached.r.status === 0 && cached.state.result === 'done', `exit ${cached.r.status} result ${cached.state.result}`);
   const free = lane('free', ['commit:1+spend:400000'], {});
   check('without a budget the same spend finishes', free.r.status === 0 && free.state.result === 'done', `exit ${free.r.status} result ${free.state.result}`);
 } finally {

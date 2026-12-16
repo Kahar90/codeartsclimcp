@@ -91,6 +91,7 @@ Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `STALL_S`, `TOOL_STALL_S`, `THINK_S`, 
 with no new commit this long raises a blocker the lead sees at once), `FIRST_WRITE_S` (300) and `READ_STREAK` (25) (the runner steers a builder
 that stays this long or reads this many times without changing a file to make its first change; `0` disables each, a brief line
 `WRITE_FIRST: off` disables both), `NO_REVIEW=1`, `CA_DASH=0`, `CA_DASH_PORT`,
-`TOKEN_BUDGET` (0 = off; tokens one run may spend, counted like the summary's total, before it pauses with exit 5),
+`TOKEN_BUDGET` (0 = off; fresh tokens one run may spend, input + output + reasoning without cache reads, before it pauses with exit 5;
+checked while the builder works, so a step or final review already running finishes first and can go past it),
 `CA_REGISTRY`, `CA_CREDENTIALS`, `RATE_WAIT_S` (1800), `RATE_BACKOFF_S` (45), `NET_WAIT_S` (1800),
 `CA_MAX_LANES_PER_MODEL` (e.g. `maas/glm-5.3=2,default=4`, `off`), `CA_DASH_HOSTS` (extra dashboard hosts for a proxy).

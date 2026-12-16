@@ -212,7 +212,10 @@ export async function runLane(repoArg, task, opts = {}) {
       outside: resumed.outside || [], files: resumed.files || [], todos: resumed.todos || [], phases: [...(resumed.phases || []), { phase: 'starting', at: T0 }],
       stepReviews: resumed.stepReviews || [], stepReviewContinues: resumed.stepReviewContinues || 0, workerChecks: resumed.workerChecks || [], reviewRounds: resumed.reviewRounds || [], questions: resumed.questions || [], blocker: resumed.blocker || null, stepSeen: resumed.stepSeen || 0 });
   }
-  const runTokens0 = tokenTotal(S.tokens); // TOKEN_BUDGET counts this run only, so --resume gets a fresh allowance
+  // TOKEN_BUDGET counts fresh tokens (input, output, reasoning; cache reads are billed far cheaper and are most of a
+  // long session) spent in this run only, so --resume gets a fresh allowance.
+  const freshTokens = (t) => tokenTotal(t) - ((t && t.cacheRead) || 0);
+  const runTokens0 = freshTokens(S.tokens);
   const insideRepo = (f) => { const a = path.resolve(repo, String(f).replace(/[\\/]\*+$/, '')).toLowerCase(); return [repo, os.tmpdir()].some((r) => a === r.toLowerCase() || a.startsWith(r.toLowerCase() + path.sep)); };
   let lastWrite = 0;
   const save = (force) => { if (!force && now() - lastWrite < 1000) return; lastWrite = now(); S.updatedAt = now(); writeAtomic(path.join(dir, 'state.json'), JSON.stringify(S, null, 2));
@@ -753,7 +756,7 @@ export async function runLane(repoArg, task, opts = {}) {
         return { kind: 'kick', mode: k.mode, text: k.text || '', by: k.by };
       }
       if (now() - T0 > CFG.laneTimeout * 1000) { L('== lane timeout'); await abort(sid); return { kind: 'timeout' }; }
-      if (CFG.tokenBudget && tokenTotal(S.tokens) - runTokens0 > CFG.tokenBudget) { L('== token budget'); S.pausedBy = 'TOKEN_BUDGET'; await abort(sid); return { kind: 'timeout' }; }
+      if (CFG.tokenBudget && freshTokens(S.tokens) - runTokens0 > CFG.tokenBudget) { L('== token budget'); S.pausedBy = 'TOKEN_BUDGET'; await abort(sid); return { kind: 'timeout' }; }
       if (!server.alive) return { kind: 'server-died' };
       helperGuard();
       orphanGuard();
