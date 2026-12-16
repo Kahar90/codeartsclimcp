@@ -14,7 +14,7 @@ export function classifyError(err, { lastRetry = null, now = Date.now() } = {}) 
   const m = JSON.stringify(err || {});
   // CodeArts retries a rate limit itself and then aborts the turn: the error is a bare
   // MessageAbortedError, the reason is in the retry events just before it.
-  const recentRate = !!(lastRetry && now - lastRetry.at < 120000 && /429|rate.?limit|too many requests|quota|Queuing/i.test(lastRetry.message || ''));
+  const recentRate = !!(lastRetry && now - lastRetry.at < 120000 && /\b429\b|rate.?limit|too many requests|quota|Queuing/i.test(lastRetry.message || ''));
   if (/Abort/i.test(m) && recentRate) return 'rate';
   if (/Authentication failed|MISSING_CREDENTIAL|\b401\b|\b403\b|AK\/SK|invalid.*credential/i.test(m)) return 'auth';
   if (CONFIG.test(m)) return 'config';

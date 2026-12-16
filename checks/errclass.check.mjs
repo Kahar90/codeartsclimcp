@@ -25,6 +25,15 @@ is('a "model" field next to another missing thing', { name: 'APIError', data: { 
 is('rejected credentials', api('Authentication failed: 401'), 'auth');
 is('fetch failed', { name: 'UnknownError', data: { message: 'TypeError: fetch failed' } }, 'transport');
 
+// rate: CodeArts retries a 429 itself, then aborts the turn; the abort is a rate limit only when a retry
+// that names a standalone 429 came less than 120 s before it
+const abort = { name: 'MessageAbortedError', data: { message: 'Aborted' } };
+const T = 1_000_000;
+is('direct 429', api('HTTP 429'), 'rate');
+is('abort after a recent "429" retry', abort, 'rate', { lastRetry: { at: T - 119_999, message: 'HTTP 429' }, now: T });
+is('abort after a 429 retry 120 s old', abort, 'other', { lastRetry: { at: T - 120_000, message: 'HTTP 429' }, now: T });
+is('abort after a retry naming ID 14290', abort, 'other', { lastRetry: { at: T - 1000, message: 'request 14290 failed' }, now: T });
+
 console.log(results.join('\n'));
 const fails = results.filter((x) => x.startsWith('FAIL')).length;
 console.log(fails ? `${fails} FAILED` : 'ALL PASS'); process.exit(fails ? 1 : 0);
