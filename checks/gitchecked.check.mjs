@@ -138,6 +138,21 @@ const good = workspace('landgood');
 const lg = spawnSync(process.execPath, [CA, 'workspace', '--land', good.main, 'w'], { env: base, encoding: 'utf8' });
 check('land control: a clean destination lands the lane and removes the clone', lg.status === 0 && fs.existsSync(path.join(good.main, 'b.txt')) && !fs.existsSync(good.clone), `${lg.status} ${(lg.stdout + lg.stderr).slice(0, 200)}`);
 
+// ---------- 4. ca workspace: the lane branch's base comes from a checked read ----------
+// an unborn HEAD (no commit yet): the branch read fails, so no clone is made and nothing is branched
+const unborn = path.join(tmp, 'unborn'); fs.mkdirSync(unborn); g(unborn, 'init', '-q', '-b', 'main');
+const ub = spawnSync(process.execPath, [CA, 'workspace', unborn, 'w'], { env: base, encoding: 'utf8' });
+check('workspace when the current branch cannot be read: fails closed, names the branch read, makes no clone',
+  ub.status !== 0 && /current branch/.test(ub.stdout + ub.stderr) && !fs.existsSync(path.join(tmp, 'unborn-wt-w')), `${ub.status} ${(ub.stdout + ub.stderr).slice(0, 200)}`);
+// a detached HEAD: the lane branch starts at that commit, not at the clone's default branch
+const det = path.join(tmp, 'detached'); fs.mkdirSync(det); g(det, 'init', '-q', '-b', 'main');
+fs.writeFileSync(path.join(det, 'a.txt'), '1\n'); g(det, 'add', '-A'); g(det, 'commit', '-qm', 'one');
+const first = g(det, 'rev-parse', 'HEAD').stdout.trim();
+fs.writeFileSync(path.join(det, 'a.txt'), '2\n'); g(det, 'commit', '-qam', 'two'); g(det, 'checkout', '-q', first);
+const dw = spawnSync(process.execPath, [CA, 'workspace', det, 'w'], { env: base, encoding: 'utf8' });
+const detClone = path.join(tmp, 'detached-wt-w');
+check('workspace from a detached HEAD: the lane branch starts at that commit', dw.status === 0 && fs.existsSync(detClone) && g(detClone, 'rev-parse', 'HEAD').stdout.trim() === first, `${dw.status} ${(dw.stdout + dw.stderr).slice(0, 200)}`);
+
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;
 console.log(`\n${results.length - fails}/${results.length} passed`);

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import authCmd from './auth.mjs';
 import { laneRow, laneStatusOf, printRows, statusRow, updateNotice } from './commands.mjs';
-import { EXE, HERE, INSTALL_HINT, SETTINGS, SKILL, alive, briefWarningLines, briefWarningsFor, caEnv, dashUrl, die, dur, findLane, git, gitRun, health, hhmmss, laneId, now, oneLine, parseStatus, readJSON, resultOf, sleep, stepProgress, userEnv, workerShell, writeProbe } from './common.mjs';
+import { EXE, HERE, INSTALL_HINT, SETTINGS, SKILL, alive, briefWarningLines, briefWarningsFor, caEnv, dashUrl, die, dur, findLane, git, gitRun, health, hhmmss, laneId, now, oneLine, parseHead, parseStatus, readJSON, resultOf, sleep, stepProgress, userEnv, workerShell, writeProbe } from './common.mjs';
 import { briefModels, compareModels, configModels, fetchMaasModels, maasApiId, missingMessage } from './modelcheck.mjs';
 import { freshTokens, tokenTotal, withTotal } from './tokens.mjs';
 
@@ -275,10 +275,21 @@ export function cmdWorkspace(args) {
     return;
   }
   if (fs.existsSync(clone)) die(`workspace already exists: ${clone} (land or remove it first)`, 2);
+  // The base comes from a checked read, before any clone exists: a failed read stops here instead of
+  // branching the lane from whatever HEAD the clone happens to have. A detached HEAD uses its commit id.
+  let start = from;
+  if (!start) {
+    const ref = gitRun(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const name = ref.code === 0 ? ref.out.trim() : '';
+    if (!name) die(`cannot read the current branch in ${repo}: ${oneLine(ref.err || `exit ${ref.code}`, 300)}`, 1);
+    if (name === 'HEAD') {
+      const h = gitRun(repo, 'rev-parse', 'HEAD'); start = parseHead(h);
+      if (!start) die(`cannot read HEAD in ${repo}: ${oneLine(h.err || `exit ${h.code}`, 300)}`, 1);
+    } else start = name;
+  }
   const c = run(path.dirname(repo), 'clone', '--local', '--no-hardlinks', repo, clone);
   if (c.status !== 0) fail('git clone failed', c);
   // The clone carries the source branches as origin/<name>; a sha needs the plain name, so fall back.
-  const start = from || git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') || 'HEAD';
   let b = run(clone, 'checkout', '-b', branch, `origin/${start}`);
   if (b.status !== 0) b = run(clone, 'checkout', '-b', branch, start);
   if (b.status !== 0) fail('git checkout failed', b);
