@@ -1467,7 +1467,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     return prev.sid;
   };
   let reviewInvalidated = ''; // set when the acceptance revalidation finds the reviewed content changed
+  let reviewRefused = '';     // set when the reviewer's content filter refused the review twice: the lane's end reason
   const VERDICT_LINE = /VERDICT:\s*(ready|needs fixes)/i;
+  // A provider content filter answers the whole review with one canned sentence (glm-5.3 on MaaS). A short
+  // reply with that sentence and no VERDICT line is a refusal, not a review.
+  const isRefusal = (text) => { const t = String(text || '').trim(); return t.length < 400 && !VERDICT_LINE.test(t) && /involves sensitive information|please try a new topic/i.test(t); };
   const applyFinalReview = async (rsid, rres, head0, from, at) => {
     const text = String(rres.text || '').trim();
     let body = text || `(no review text: ${rres.reason || 'empty'})`;
@@ -1855,8 +1859,24 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       if (rr.ok && fresh.ok) rr = { ...rr, ok: true, text: fresh.text, msgId: fresh.msgId || null };
       else if (rr.ok) rr = { sid: fr.sid, ok: false, reason: fresh.reason || 'empty', text: fresh.text || '' };
     }
+    // A content-filter refusal gets one fresh session with the same model and the same prompt. A second
+    // refusal ends the lane as a missing verdict does, with the refusal named in the end reason.
+    if (rr.ok && isRefusal(rr.text)) {
+      L(`== reviewer refused (content filter: ${oneLine(rr.text, 120)}); starting one fresh review session on ${REVIEW}`);
+      const fr2 = await startFinalReview(fr.prev, true);
+      fr = asNormalFr(fr2);
+      rr = await fr2.promise;
+      if (rr.ok) {
+        const fresh = await freshReviewReply(fr.sid, fr.baseline);
+        rr = fresh.ok ? { ...rr, text: fresh.text, msgId: fresh.msgId || null } : { sid: fr.sid, ok: false, reason: fresh.reason || 'empty', text: fresh.text || '' };
+      }
+      if (rr.ok && isRefusal(rr.text)) {
+        reviewRefused = `the reviewer (${REVIEW}) refused the review twice with a content-filter reply: "${oneLine(rr.text, 120)}"`;
+        L(`! ${reviewRefused}`);
+      }
+    }
     // A review that ends without its VERDICT line is asked once, in the same session, for only that line.
-    if (rr.ok && !VERDICT_LINE.test(rr.text)) {
+    if (rr.ok && !VERDICT_LINE.test(rr.text) && !isRefusal(rr.text)) {
       const ask = 'Your review ended without the final VERDICT line. Reply with only that line: exactly "VERDICT: ready" or "VERDICT: needs fixes".';
       L(`== review ended without a VERDICT line; asking session ${fr.sid} for it once`);
       await send(fr.sid, ask, REVIEW, 'plan');
@@ -2139,6 +2159,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // ---- summary ----
   syncCommits();
   // A lane that reaches LANE_TIMEOUT is paused, not failed: the safeguard worked and `--resume` continues it in place.
+  if (!reason && reviewRefused && S.verdict !== 'ready') reason = reviewRefused;
   const end = decideEnd({ exitCode, forcedResult, reason, verdict: S.verdict, noReview: CFG.noReview });
   S.result = end.result;
   const finalExit = end.exitCode;

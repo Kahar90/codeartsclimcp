@@ -22,6 +22,7 @@
 //   { busyAfter: MS }         after the turn goes idle, flip the session busy (busy-reuse fallback)
 //   { errorAfter: MS }        after the turn goes idle, emit a session error (error-reuse fallback)
 //   { retry: 'TEXT' }         the review session reports a model-service retry with TEXT as it starts
+//   { once: true }            the pair answers only the first prompt it matches; later prompts skip it
 // Env hooks:
 //   FAKE_PROMPT_FAIL=REGEX    prompt_async answers HTTP 500 for prompts whose text matches (logged to
 //                             fake-prompt-fails.log, not fake-prompts.log); FAKE_PROMPT_FAIL_N limits it to
@@ -70,8 +71,9 @@ const finish = (sid) => {
   if (next) setTimeout(() => start(sid, next), 200);
 };
 function playReview(sid, text) {
-  const hit = reviews.find(([re]) => new RegExp(re, 'i').test(text));
+  const hit = reviews.find(([re, , o]) => !(o && o.once && o.used) && new RegExp(re, 'i').test(text));
   const opts = (hit && hit.length > 2 && hit[2]) || {};
+  if (opts.once) opts.used = true;
   const ms = /STEP VERDICT/.test(text) && process.env.FAKE_STEP_REVIEW_MS ? Number(process.env.FAKE_STEP_REVIEW_MS) : reviewMs;
   if (opts.retry) { setStatus(sid, 'retry', { attempt: 1, message: String(opts.retry) }); later(sid, 300, () => setStatus(sid, 'busy')); }
   later(sid, ms, () => {

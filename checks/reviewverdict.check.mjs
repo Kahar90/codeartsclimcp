@@ -2,6 +2,9 @@
 // end to end against the fake CodeArts server. Private registry and settings, no real CodeArts.
 //  - a review with no VERDICT line: the runner asks the SAME review session once for only that line; a
 //    reply with the line completes the review, a reply without it ends the lane "needs review"
+//  - a content-filter refusal ("The current content involves sensitive information. Please try a new
+//    topic."): one fresh review session with the same model and prompt; a second refusal ends the lane
+//    "needs review" and the end reason names the refusal
 import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,6 +21,7 @@ const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 
 const base = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath,
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', LANE_TIMEOUT: '240', FAKE_REVIEW_MS: '800' };
 delete base.NO_REVIEW; delete base.REVIEW_FIXES; delete base.STEP_REVIEW;
+const REFUSAL = '\n\nThe current content involves sensitive information. Please try a new topic.';
 const ASK = 'only that line';
 async function lane(name, review) {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
@@ -35,9 +39,11 @@ async function lane(name, review) {
   const plan = prompts.filter((p) => p.agent === 'plan');
   return { code: r.status, st, reviews: plan.filter((p) => !p.text.includes(ASK)), asks: plan.filter((p) => p.text.includes(ASK)), reviewMd: read('tasks/work.lane/review.md'), summary: read('tasks/work.lane/summary.md') };
 }
-const [askOk, askMissing] = await pool(4, [
+const [askOk, askMissing, refuseOnce, refuseTwice] = await pool(4, [
   () => lane('askok', [[ASK, 'VERDICT: ready'], ['VERDICT', '1. DONE: page1.html is written']]),
   () => lane('askmissing', [[ASK, 'I could not decide.'], ['VERDICT', '1. DONE: page1.html is written']]),
+  () => lane('refuseonce', [['VERDICT', REFUSAL, { once: true }], ['VERDICT', '1. DONE\nVERDICT: ready']]),
+  () => lane('refusetwice', [['VERDICT', REFUSAL]]),
 ]);
 const info = (x) => `code ${x.code} result ${x.st?.result} verdict ${x.st?.verdict} reviews ${x.reviews.length} asks ${x.asks.length} reason ${x.st?.reason}`;
 
@@ -45,6 +51,11 @@ check('no VERDICT line: one ask for only the line, in the same review session', 
 check('no VERDICT line, the ask answers it: lane done with verdict ready', askOk.code === 0 && askOk.st?.result === 'done' && askOk.st?.verdict === 'ready', info(askOk));
 check('the recovered verdict is kept with the review findings', /page1\.html is written/.test(askOk.reviewMd) && /VERDICT: ready/.test(askOk.reviewMd), askOk.reviewMd);
 check('no VERDICT line after the ask: needs review, asked exactly once', askMissing.code === 4 && askMissing.st?.result === 'needs review' && /^missing/.test(askMissing.st?.verdict || '') && askMissing.asks.length === 1, info(askMissing));
+
+check('refused once: a second review in a fresh session, same prompt', refuseOnce.reviews.length === 2 && refuseOnce.reviews[0].sid !== refuseOnce.reviews[1].sid && refuseOnce.reviews[0].text === refuseOnce.reviews[1].text, info(refuseOnce));
+check('refused once: the fresh review decides (done, ready), no verdict ask', refuseOnce.code === 0 && refuseOnce.st?.result === 'done' && refuseOnce.st?.verdict === 'ready' && refuseOnce.asks.length === 0, info(refuseOnce));
+check('refused twice: needs review after exactly two review sessions and no verdict ask', refuseTwice.code === 4 && refuseTwice.st?.result === 'needs review' && refuseTwice.reviews.length === 2 && refuseTwice.reviews[0].sid !== refuseTwice.reviews[1].sid && refuseTwice.asks.length === 0, info(refuseTwice));
+check('refused twice: the end reason names the content-filter refusal', /content-filter/.test(refuseTwice.st?.reason || '') && /sensitive information/.test(refuseTwice.st?.reason || '') && /content-filter/.test(refuseTwice.st?.end?.detail || ''), info(refuseTwice));
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;
