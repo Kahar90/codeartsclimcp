@@ -18,7 +18,7 @@ import { ensurePlan, laneAlreadyPlanned } from './plan.mjs';
 import { shouldDeferStepReview, stepReviewBlockers } from './reviewbudget.mjs';
 import { Server } from './server.mjs';
 import { selectToolProfile } from './toolprofile.mjs';
-import { addStepTokens, emptyTokens, tokenTotal } from './tokens.mjs';
+import { addStepTokens, emptyTokens, fmtFreshTokens, tokenTotal } from './tokens.mjs';
 import { thinkStall } from './watchdog.mjs';
 
 // ---------- lane supervisor ----------
@@ -380,7 +380,8 @@ export async function runLane(repoArg, task, opts = {}) {
   const onEvent = (e) => {
     const pr = e.properties || {};
     const sid = pr.sessionID || pr.part?.sessionID || pr.info?.sessionID;
-    if (e.type !== 'server.heartbeat' && e.type !== 'message.part.delta') { try { fs.writeSync(raw, JSON.stringify({ t: now(), ...e }) + '\n'); } catch {} }
+    const dropDelta = e.type === 'message.part.updated' && pr.part?.type === 'tool-request-delta' && process.env.CA_EVENTS_ALL !== '1';
+    if (e.type !== 'server.heartbeat' && e.type !== 'message.part.delta' && !dropDelta) { try { fs.writeSync(raw, JSON.stringify({ t: now(), ...e }) + '\n'); } catch {} }
     if (e.type === 'server.heartbeat') return;
     if (sid && sess[sid]) { sx(sid).lastAct = now(); S.lastEventAt = now(); }
     switch (e.type) {
@@ -1890,7 +1891,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   const byModel = modelBits ? ` | by model: ${modelBits}` : '';
   const md = [
     `=== lane ${id}: ${S.result.toUpperCase()}${reason ? ' (' + reason + ')' : ''} in ${dur(now() - T0)} ===`,
-    `models: build ${buildModel}, review ${REVIEW} | tokens in ${S.tokens.input} out ${S.tokens.output} (cache read ${S.tokens.cacheRead}) over ${S.tokens.steps} steps | total ${tokenTotal(S.tokens)} | by agent: build ${tokenTotal(S.tokensBy.build)}, review ${tokenTotal(S.tokensBy.review)}, other ${tokenTotal(S.tokensBy.other)}${byModel}`,
+    `models: build ${buildModel}, review ${REVIEW} | fresh ${fmtFreshTokens(S.tokens)} over ${S.tokens.steps} steps | by agent: build ${tokenTotal(S.tokensBy.build)}, review ${tokenTotal(S.tokensBy.review)}, other ${tokenTotal(S.tokensBy.other)}${byModel}`,
     `commits ${S.commits} (brief has ${stepCount} numbered lines):`, log || '(none)',
     ...(S.briefWarnings?.length ? [`brief warnings: ${briefWarningLines(S.briefWarnings).join(' | ')}`] : []),
     left.length ? `UNCOMMITTED: ${left.slice(0, 8).join(', ')}` : 'work tree: clean',

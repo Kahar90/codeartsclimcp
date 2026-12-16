@@ -75,6 +75,8 @@
 //        NET_WAIT_S=1800 (a network error waits this long for the network instead of using a retry)
 //        CA_MAX_LANES_PER_MODEL=maas/glm-5.3=2,default=4 (cap lanes per build model; glm 3,
 //        others 4, "off" or 0 disables; a lane waits for a free slot before its build session)
+//        CA_EVENTS_ALL=1 (store every event in events.jsonl; without it tool-request-delta
+//        message parts are not written, keeping the log small; live processing is unchanged)
 //        Exit codes: 0 done (review ready or skipped), 1 failed/stopped/killed or checks failing,
 //        2 usage or unknown lane, 3 missing credentials, 4 needs review or unverified (a check
 //        could not run), 5 paused at LANE_TIMEOUT (resume with --resume), 10 a step was committed

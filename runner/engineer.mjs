@@ -6,7 +6,7 @@ import authCmd from './auth.mjs';
 import { laneRow, laneStatusOf, printRows, statusRow, updateNotice } from './commands.mjs';
 import { EXE, HERE, INSTALL_HINT, SETTINGS, SKILL, alive, briefWarningLines, briefWarningsFor, caEnv, dashUrl, die, dur, findLane, git, health, hhmmss, laneId, now, oneLine, readJSON, resultOf, sleep, stepProgress, userEnv, workerShell, writeProbe } from './common.mjs';
 import { briefModels, compareModels, configModels, fetchMaasModels, maasApiId, missingMessage } from './modelcheck.mjs';
-import { tokenTotal } from './tokens.mjs';
+import { freshTokens, tokenTotal, withTotal } from './tokens.mjs';
 
 // ---------- engineer workflow: setup, wait, summary, init, doctor ----------
 export async function cmdSetup(args) {
@@ -51,7 +51,7 @@ export const WAIT_NEXT = {
 export function compactWaitRow(l, s) {
   const st = laneStatusOf(l, s); const pg = stepProgress(s);
   return { lane: l.id, status: { key: st.key, label: st.label, attention: st.attention }, progress: `${pg.done}/${pg.total}`,
-    commits: s.commits || 0, tokens: tokenTotal(s.tokens), next: WAIT_NEXT[s.result ? laneExit(s) : 124] || '' };
+    commits: s.commits || 0, tokens: tokenTotal(s.tokens), tokensFresh: freshTokens(s.tokens), next: WAIT_NEXT[s.result ? laneExit(s) : 124] || '' };
 }
 // --steps: the lead wakes when a lane commits a NEW step instead of only when the lane ends, so it can
 // look at the step (screenshot the ui files) and steer early. stepOf reads "step N" from a commit subject
@@ -141,6 +141,7 @@ export async function cmdWait(args) {
     const finished = states.filter(({ s }) => s.result);
     if (any ? finished.length > 0 : states.every(({ s }) => s.result)) {
       const objs = finished.map(({ l, s }) => ({ lane: l.id, result: s.result, status: laneStatusOf(l, s), verdict: s.verdict || '', exit: laneExit(s),
+        tokens: withTotal(s.tokens), tokensFresh: freshTokens(s.tokens),
         summaryPath: fs.existsSync(path.join(l.dir, 'summary.md')) ? path.join(l.dir, 'summary.md') : null }));
       const runningStates = states.filter(({ s }) => !s.result);
       const running = runningStates.map(({ l }) => l);

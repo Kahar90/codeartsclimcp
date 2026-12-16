@@ -19,6 +19,29 @@ export function addStepTokens(acc, tk = {}) {
 
 export const tokenTotal = (t) => (!t ? 0 : (t.input || 0) + (t.output || 0) + (t.reasoning || 0) + (t.cacheRead || 0));
 
+// A field that is not a finite number is null (unknown), never 0: an old state file that never
+// recorded reasoning or cacheRead must read as unknown, not as a false zero. total adds only the
+// known fields and is null when none are known.
+const freshField = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+export function freshTokens(t) {
+  const src = t || {};
+  const input = freshField(src.input);
+  const output = freshField(src.output);
+  const reasoning = freshField(src.reasoning);
+  const cacheRead = freshField(src.cacheRead);
+  const known = [input, output, reasoning, cacheRead].filter((v) => v !== null);
+  const total = known.length ? known.reduce((a, b) => a + b, 0) : null;
+  return { input, output, reasoning, cacheRead, total };
+}
+
+// "input N | output N | reasoning N | cache read N | total N" with plain integers and "unknown"
+// for a null field, so a lane reads as fresh input, output, reasoning and cache reads next to the total.
+export function fmtFreshTokens(t) {
+  const f = freshTokens(t);
+  const n = (v) => (v === null ? 'unknown' : String(v));
+  return `input ${n(f.input)} | output ${n(f.output)} | reasoning ${n(f.reasoning)} | cache read ${n(f.cacheRead)} | total ${n(f.total)}`;
+}
+
 // A token block with its total, zeros filled for missing fields (old lanes have no tokensBy).
 export function withTotal(t) {
   const r = { ...emptyTokens(), ...(t || {}) };

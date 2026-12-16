@@ -4,7 +4,7 @@ import path from 'node:path';
 import { PLANS, REG, die, ensureDash, fmtDur, laneAlive, laneId, laneIndex, laneSeen, now, oneLine, pickOne, planClosed, plans, plansSnapshot, projectOf, readJSON, readJSONCached, resultOf, stepProgress, withRegistrySnapshot, writeAtomic } from './common.mjs';
 import { GLYPHS } from './controls.mjs';
 import { classifyLane, kindOf, laneRow, laneStatusOf, modelRow, removePlan, sumTok, tokTotal, tokensByModelView, tokensByView } from './commands.mjs';
-import { sumTokens, withTotal } from './tokens.mjs';
+import { freshTokens, sumTokens, withTotal } from './tokens.mjs';
 
 // ---------- the lead's plan (written by Claude, shown on the dashboard) ----------
 // <repo>/tasks/plan.json: { title, goal, lead, status, now, waves:[{name, lanes:[task], note}],
@@ -364,7 +364,7 @@ export function laneView(l) {
   const isAlive = laneAlive(l);
   const c = classifyLane(l);
   const { actions, suggest, why, bucket, handled } = c;
-  return { ...laneRow(l), id: l.id, task: l.task, repo: l.repo, tokens: withTotal(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s), tools: s.tools || [], models: s.models, session: s.activeSession,
+  return { ...laneRow(l), id: l.id, task: l.task, repo: l.repo, tokens: withTotal(s.tokens), tokensFresh: freshTokens(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s), tools: s.tools || [], models: s.models, session: s.activeSession,
     reason: s.reason || '', running: !s.result && isAlive, result: resultOf(s) || '', runs: (s.runs || []).length + 1, progress: { done: pg.done, total: pg.total, current: pg.current },
     startedAt: s.startedAt, finishedAt: s.finishedAt || null, fixes: s.fixes || 0, time: laneTime(s, isAlive),
     actions, suggest, why, bucket, bucketWhy: c.bucketReason, status: laneStatusOf(l), project: projectOf(l.repo), kind: kindOf(l), seen: laneSeen(l.id, s.finishedAt), handled, blocked: s.blocker || null, ...(handled ? { suggest: '', why: '' } : {}) };
