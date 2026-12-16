@@ -122,7 +122,8 @@ const runChecks = (dir, lines) => {
   return { status: bad ? 1 : 0, failing: bad ? `${bad.cmd}\n${((bad.r.stdout || '') + (bad.r.stderr || '')).split(/\r?\n/).filter((l) => /FAIL|Error|passed|assert/i.test(l)).slice(0, 30).join('\n')}` : '' };
 };
 function fixBrief(dir, k, prev, ck, checks) {
-  const bugs = (prev.review.split(/\r?\n/).filter((l) => l.trim() && !/^\s*VERDICT:/i.test(l)).join('\n') || '(no review text)').slice(0, 4000);
+  // Numbered findings become bullets: the runner reads every "N. " line of a brief as a step to commit.
+  const bugs = (prev.review.split(/\r?\n/).filter((l) => l.trim() && !/^\s*VERDICT:/i.test(l)).map((l) => l.replace(/^(\s*)(\d+)\.\s+/, '$1- ($2) ')).join('\n') || '(no review text)').slice(0, 4000);
   const failing = ck.status === 0 ? '' : `\nA CHECK line fails:\n\`\`\`\n${ck.failing}\n\`\`\`\n`;
   fs.writeFileSync(path.join(dir, 'tasks', `${W.task}-fix${k}.md`), `You are working in a git repo (current directory). The task is tasks/${W.task}.md; do not edit the
 files its CHECK lines run. The previous lane ended "${prev.result}" with verdict "${prev.verdict}".
