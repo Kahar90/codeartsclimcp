@@ -34,10 +34,10 @@
 
 MCP tools: `ca_doctor`, `ca_init`, `ca_brief_check`, `ca_workspace`, `ca_lane_start`, `ca_status`, `ca_wait`,
 `ca_summary`, `ca_tail`, `ca_steer`, `ca_stop`, `ca_kick`, `ca_resume`, `ca_ack`, `ca_plan`, `ca_plan_update`,
-`ca_plan_close`, `ca_note`, `ca_lead_tokens`, plus the prompt `codearts_build` (the lead workflow in
-[workflow.md](workflow.md)). The housekeeping tools `ca_plan_list`, `ca_gc`, `ca_rm`, `ca_plan_rm`,
-`ca_update_check` and `ca_update` are not listed by default, because the lead's model reads every listed
-schema on every turn: use the CLI (`ca plan list`, `ca gc`, `ca rm`, `ca update`), or set `CA_MCP_TOOLS=full`
+`ca_plan_close`, `ca_note`, `ca_lead_tokens`, `ca_update_check`, `ca_update`, plus the prompt `codearts_build`
+(the lead workflow in [workflow.md](workflow.md)). The housekeeping tools `ca_plan_list`, `ca_gc`, `ca_rm` and
+`ca_plan_rm` are not listed by default, because the lead's model reads every listed schema on every turn, and
+MCP clients only call listed tools: use the CLI (`ca plan list`, `ca gc`, `ca rm`), or set `CA_MCP_TOOLS=full`
 in the MCP server's environment to list them again. Read-only tools carry `readOnlyHint`, so clients can
 auto-approve them; `ca_wait` returns every result (including 3 keys and 5 paused) with a `next` hint.
 The supervisor also runs two guards each tick: the helper guard restores `tasks/<task>.lane/check.mjs` if a

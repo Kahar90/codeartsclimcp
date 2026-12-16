@@ -238,7 +238,7 @@ const TOOLS = [
   },
   {
     name: 'ca_wait',
-    description: 'Block until every given lane has a result or timeout_s passes (default 45, max 55, so MCP clients never cancel the call; expect several calls per lane). any: true returns when one lane finishes. steps: true also returns (exit 10) on each new step commit. exit: 0 done, 1 failed or checks failing, 3 keys missing (ca auth), 4 needs review or unverified, 5 paused (ca_resume continues it), 10 step committed, 11 blocked (answer with ca_steer or dismiss with ca_ack), 124 still running (call again). Each lane carries a next hint. Use this instead of polling ca_status. A shell harness can wait longer with one background `ca wait <lanes> --any --timeout 3000` instead.',
+    description: 'Block until every given lane has a result or timeout_s passes (default 45, max 55, so MCP clients never cancel the call; expect several calls per lane). any: true returns when one lane finishes. steps: true also returns (exit 10) on each new step commit. exit: 0 done, 1 failed or checks failing, 3 keys missing (ca auth), 4 needs review or unverified, 5 paused (ca_resume continues it), 10 step committed, 11 blocked (answer with ca_steer or dismiss with ca_ack), 124 still running (call again). Each lane carries a next hint. Use this instead of polling ca_status. A shell harness can wait longer with one background `ca wait <lanes> --any --timeout 3000` instead; on exit 124 start it again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -423,7 +423,7 @@ const TOOLS = [
   },
   {
     name: 'ca_update_check',
-    description: 'Check whether a newer codearts-lanes release exists (ca update --check --json) and return current, latest, available, what is new in each newer version and the install command. Read-only: it never installs anything.',
+    description: 'Whether a newer codearts-lanes release exists (ca update --check --json): current, latest, available, what is new per version and the install command. Read-only, installs nothing.',
     inputSchema: { type: 'object', properties: {}, required: [] },
     ok: [0],
     timeout: 30000,
@@ -431,7 +431,7 @@ const TOOLS = [
   },
   {
     name: 'ca_update',
-    description: 'Reinstall codearts-lanes to the latest version (ca update --json) and refresh the recorded harness setup. Use it when the user asks to update; afterwards the agent and any open dashboard must be restarted so they load the new version.',
+    description: 'Reinstall the latest codearts-lanes (ca update --json) and refresh the recorded harness setup. Only when the user asks; then restart the agent and any open dashboard to load it.',
     inputSchema: { type: 'object', properties: {}, required: [] },
     ok: [0],
     timeout: 600000,
@@ -568,9 +568,10 @@ async function cliResult(tool, cliArgs) {
 // work (ca_stop, ca_plan_close, ca_rm, ca_plan_rm) are destructive; every other tool changes state
 // without destroying it.
 // The lead's model reads every listed tool schema on every turn, so tools/list shows only the tools a
-// lead uses while building. Housekeeping (list, clean up, remove, update) stays on the CLI and stays
-// callable by name; CA_MCP_TOOLS=full lists it again.
-const ADMIN_TOOLS = new Set(['ca_plan_list', 'ca_gc', 'ca_rm', 'ca_plan_rm', 'ca_update_check', 'ca_update']);
+// lead uses while building. MCP clients only call tools that tools/list returned, so housekeeping
+// (list, clean up, remove) is CLI-only by default; CA_MCP_TOOLS=full lists it again. ca_update_check
+// and ca_update stay listed while docs/workflow.md tells the lead to call them.
+const ADMIN_TOOLS = new Set(['ca_plan_list', 'ca_gc', 'ca_rm', 'ca_plan_rm']);
 const listedTools = () => (process.env.CA_MCP_TOOLS === 'full' ? TOOLS : TOOLS.filter((t) => !ADMIN_TOOLS.has(t.name)));
 const READ_ONLY_TOOLS = new Set(['ca_doctor', 'ca_brief_check', 'ca_status', 'ca_wait', 'ca_summary', 'ca_tail', 'ca_plan_list', 'ca_update_check']);
 const DESTRUCTIVE_TOOLS = new Set(['ca_stop', 'ca_plan_close', 'ca_rm', 'ca_plan_rm']);
