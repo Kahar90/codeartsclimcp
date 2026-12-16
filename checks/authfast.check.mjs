@@ -2,6 +2,7 @@
 // MaaS key) from a session error and the codearts server log; `ca auth` verifies a MaaS key against
 // MAAS_BASE_URL/models before saving it; `ca doctor` prints readable rows. A fake local MaaS
 // endpoint answers /models; real keys and real CodeArts are never used.
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -76,6 +77,11 @@ if (url) {
   check('form: bad MaaS key is refused with a readable error, AK/SK still saved', /rejected/i.test(body) && rd().CODEARTS_CLI_AK === 'ak1' && !rd().MAAS_API_KEY, body.slice(0, 200));
   const page = await (await fetch(url)).text();
   check('form: MaaS field explains where the key comes from', /ModelArts|MaaS console/i.test(page) && /href="[^"]*(modelarts|maas)/i.test(page));
+  // The form server is detached and lives 15 minutes: a complete save is its own way out.
+  await fetch(url + '/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ CODEARTS_CLI_AK: 'ak1', CODEARTS_CLI_SK: 'sk1' }) }).catch(() => null);
+  let gone = false;
+  for (let i = 0; i < 30 && !gone; i++) { await new Promise((res) => setTimeout(res, 100)); gone = await fetch(url).then(() => false, () => true); }
+  check('form: the detached ca auth --serve process exits after a complete save (no leftover server)', gone);
 } else check('form starts', false, r.out);
 // network error while verifying: saved, with a "could not verify" warning
 env.MAAS_BASE_URL = 'http://127.0.0.1:9/openai/v1';
