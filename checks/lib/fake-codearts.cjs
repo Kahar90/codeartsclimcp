@@ -211,7 +211,7 @@ http.createServer((req, res) => {
         return json({ error: 'injected prompt_async failure' }, 500);
       }
       const accept = () => {
-        fs.appendFileSync('fake-prompts.log', JSON.stringify({ t: Date.now(), sid, agent: p.agent, text }) + '\n');
+        fs.appendFileSync('fake-prompts.log', JSON.stringify({ t: Date.now(), sid, agent: p.agent, model: b.model, text }) + '\n');
         json({});
         if (status[sid]?.type === 'busy' || status[sid]?.type === 'retry') (queue[sid] ||= []).push(p);
         else setTimeout(() => start(sid, p), 400);

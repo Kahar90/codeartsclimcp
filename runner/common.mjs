@@ -209,6 +209,23 @@ export const MAAS_MODELS = {
   // The same flash model with thinking turned off: about half the latency per model call.
   'deepseek-v4.1-flash-fast': { id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash, no thinking (MaaS)', reasoning: false, options: { thinking: { type: 'disabled' } }, limit: { context: 200000, output: 65536 } },
 };
+// CA_BUILD_EFFORT sends options.reasoningEffort (MaaS reasoning_effort) with the build model's calls only:
+// the build model ref becomes an alias, maas/<model>-effort-<level>, that sends the same model ID, so the
+// review, step-review and think-fallback calls of the same model keep their defaults. Unset (the default)
+// changes nothing. Step 4f measured MaaS: deepseek v4.1 flash honours only `none` (thinking off, 9.5 s
+// against about 120 s on a review prompt); glm-5.3 accepts low, high and max. MaaS answers an unknown level
+// with HTTP 400, so try a level with a direct call first. Only maas/ build models take it.
+export function buildEffortModel(ref, effort = process.env.CA_BUILD_EFFORT) {
+  const level = String(effort || '').trim().toLowerCase();
+  if (!level) return { ref };
+  if (!/^[a-z]+$/.test(level)) return { ref, issue: `CA_BUILD_EFFORT=${effort} is not a reasoning effort level (letters only, for example none or high)` };
+  const m = String(ref || '').match(/^maas\/(.+)$/);
+  if (!m) return { ref, warn: `CA_BUILD_EFFORT applies to maas/ build models only; ${ref} runs without it` };
+  const base = MAAS_MODELS[m[1]] || { name: m[1], reasoning: true, limit: { context: 128000, output: 32768 } };
+  const alias = `${m[1]}-effort-${level}`;
+  MAAS_MODELS[alias] = { ...base, id: base.id || m[1], name: `${base.name} (reasoning effort ${level})`, options: { ...base.options, reasoningEffort: level } };
+  return { ref: `maas/${alias}` };
+}
 const MODEL_ENV = ['BUILD_MODEL', 'REVIEW_MODEL', 'STEP_REVIEW_MODEL', 'THINK_FALLBACK_MODEL'];
 const registeredModels = new Set();
 export function registerModels(models = []) {

@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { authProblem } from './authsignal.mjs';
-import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
+import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, buildEffortModel, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
 import { briefModes, builderRules, carryHint, checkHelp, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
@@ -183,7 +183,10 @@ export async function runLane(repoArg, task, opts = {}) {
     try { fs.rmSync(path.join(REG, `${id}.json`), { force: true }); } catch {}
     process.exit(1);
   };
-  const BUILD = (brief.match(/^\s*MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.build;
+  const effort = buildEffortModel((brief.match(/^\s*MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.build);
+  if (effort.issue) die(effort.issue);
+  if (effort.warn) process.stderr.write(`warning: ${effort.warn}\n`);
+  const BUILD = effort.ref;
   const FALLBACK = (brief.match(/^\s*FALLBACK_MODEL:\s*([\w.-]+\/[\w.-]+|none)/m) || [])[1] ?? CFG.thinkFallback;
   let buildModel = BUILD; // becomes FALLBACK after repeated thinking stalls
   const REVIEW = (brief.match(/^\s*REVIEW_MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.review;

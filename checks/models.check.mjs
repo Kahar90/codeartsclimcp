@@ -80,20 +80,34 @@ async function lane(name, list, script = ['ok'], env = {}) {
   const r = await run(process.execPath, [CA, 'lane', repo, 'probe'], { cwd: repo, env: { ...base, MAAS_BASE_URL: list, ...env }, timeout: 100000 });
   const read = (f) => { try { return fs.readFileSync(path.join(repo, f), 'utf8'); } catch { return ''; } };
   let st = null; try { st = JSON.parse(read('tasks/probe.lane/state.json')); } catch {}
-  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), turns: read('fake-turns.log').split(/\r?\n/).filter(Boolean).length, state: !!st, st, summary: read('tasks/probe.lane/summary.md') };
+  const prompts = read('fake-prompts.log').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+  let dump = null; try { dump = JSON.parse(fs.readFileSync(path.join(tmp, `${name}-env.json`), 'utf8')).env; } catch {}
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), turns: read('fake-turns.log').split(/\r?\n/).filter(Boolean).length, state: !!st, st, summary: read('tasks/probe.lane/summary.md'), prompts, dump };
 }
 // The step-review model only matters when step reviews are on (off by default since 0.13.0).
 const STEP_GONE = { STEP_REVIEW_MODEL: 'maas/deepseek-v4.1-flash-gone' };
-const [renamed, live, offline, gone, stepOff, stepOn] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
+const dumpIn = (name) => ({ CA_DUMP_ENV: path.join(tmp, `${name}-env.json`) });
+const [renamed, live, offline, gone, stepOff, stepOn, effort, effortBad] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
   () => lane('gone', stubUrl('live'), ['nomodel', 'ok']),
   () => lane('stepoff', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '' }),
-  () => lane('stepon', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '1' })]);
+  () => lane('stepon', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '1' }),
+  () => lane('effort', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'none', ...dumpIn('effort') }),
+  () => lane('effortbad', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'no ne' })]);
 check('lane, renamed list: refused with exit 1', renamed.code === 1, `${renamed.code} ${renamed.out.slice(-300)}`);
 check('lane, renamed list: no server started and no turn played', !/starting codearts server/.test(renamed.out) && !renamed.turns && !renamed.state, renamed.out.slice(-300));
 check('lane refusal names the build model and the closest ID, not the unused step-review model', /build, think fallback model maas\/deepseek-v4\.1-flash-1017 is not/.test(renamed.out) && /maas\/deepseek-v4\.1-flash-0901/.test(renamed.out), renamed.out.slice(-300));
 check('step reviews off: a missing step-review model does not stop the lane', stepOff.code === 0 && stepOff.turns >= 1 && !/step review model/.test(stepOff.out), `${stepOff.code} ${stepOff.out.slice(-300)}`);
 check('step reviews on (STEP_REVIEW=1): a missing step-review model refuses the lane', stepOn.code === 1 && !stepOn.turns && /step review model maas\/deepseek-v4\.1-flash-gone is not/.test(stepOn.out), `${stepOn.code} ${stepOn.out.slice(-300)}`);
 check('lane, live list: starts and finishes', live.code === 0 && live.turns === 1 && /DONE/.test(live.out), `${live.code} ${live.out.slice(-300)}`);
+// ---- CA_BUILD_EFFORT: the build model's calls carry options.reasoningEffort, nothing else changes ----
+check('no CA_BUILD_EFFORT: the build prompt uses the plain build model', live.prompts[0]?.model?.modelID === 'deepseek-v4.1-flash-1017', JSON.stringify(live.prompts[0]?.model));
+const effortModels = (() => { try { return JSON.parse(effort.dump.OPENCODE_CONFIG_CONTENT).provider.maas.models; } catch { return {}; } })();
+const alias = effortModels['deepseek-v4.1-flash-1017-effort-none'];
+check('CA_BUILD_EFFORT=none: the lane starts (the alias sends the live model ID) and finishes', effort.code === 0 && effort.turns === 1, `${effort.code} ${effort.out.slice(-300)}`);
+check('CA_BUILD_EFFORT=none: the build prompt uses the effort alias', effort.prompts[0]?.model?.modelID === 'deepseek-v4.1-flash-1017-effort-none' && effort.prompts[0]?.model?.providerID === 'maas', JSON.stringify(effort.prompts[0]?.model));
+check('CA_BUILD_EFFORT=none: the alias sends the flash model ID with reasoningEffort none', alias?.id === 'deepseek-v4.1-flash-1017' && alias?.options?.reasoningEffort === 'none', JSON.stringify(alias));
+check('CA_BUILD_EFFORT=none: the plain flash model (think fallback) keeps its default', effortModels['deepseek-v4.1-flash-1017'] && !effortModels['deepseek-v4.1-flash-1017'].options?.reasoningEffort, JSON.stringify(effortModels['deepseek-v4.1-flash-1017']));
+check('CA_BUILD_EFFORT with a malformed level refuses the lane before any turn', effortBad.code === 1 && !effortBad.turns && /CA_BUILD_EFFORT=no ne is not a reasoning effort level/.test(effortBad.out), `${effortBad.code} ${effortBad.out.slice(-200)}`);
 // ---- 4. a model that disappears after the start: the provider's "does not exist" error ends the lane at once ----
 check('"model does not exist" ends the lane on attempt 1 with exit 1', gone.code === 1 && gone.turns === 1 && gone.st?.result === 'failed', `${gone.code} turns=${gone.turns} ${gone.st?.result} ${gone.out.slice(-300)}`);
 check('it is a config interruption and no resume was tried', gone.st?.interruptions?.length === 1 && gone.st.interruptions[0].kind === 'config' && !/resume 1\//.test(gone.out), JSON.stringify(gone.st?.interruptions?.map((i) => i.kind)));

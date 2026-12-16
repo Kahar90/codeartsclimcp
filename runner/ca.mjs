@@ -70,6 +70,7 @@
 //        STALL_S=240 TOOL_STALL_S=900 THINK_S=480 (watchdogs: silent model, one tool
 //        call, thinking with no tool call; THINK_S 0 disables) MAX_RETRIES=3 MAX_FIXES=3
 //        LANE_TIMEOUT=5400 CHECK_TIMEOUT=900 NO_COMMIT_S=900 BUILD_MODEL REVIEW_MODEL NO_REVIEW=1
+//        CA_BUILD_EFFORT (reasoning effort for the build model's calls only, unset by default)
 //        (NO_COMMIT_S: a running builder with no new commit this long raises a blocker the lead
 //        sees at once; 0 disables)
 //        NET_WAIT_S=1800 (a network error waits this long for the network instead of using a retry)
