@@ -3,7 +3,7 @@
 // current step's own CHECK lines (or says it has none and that the last step is checked with all of them),
 // and the first prompt says tasks/<task>.lane/ is the runner's folder. Pure functions, no lane.
 import './lib/offline.mjs';
-import { briefModes, builderRules, checksByStep, nextStepPrompt } from '../runner/briefmode.mjs';
+import { askedSubjects, briefModes, builderRules, checksByStep, nextStepPrompt } from '../runner/briefmode.mjs';
 
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 400) : ''}`);
@@ -52,6 +52,8 @@ const dflt = briefModes('1. Do it.\nCHECK: node t.mjs\n'); const optOut = briefM
 check('briefModes: a brief with a CHECK line defaults to COMMIT: runner and HANDTEST: batch', dflt.runnerCommit && dflt.commit === 'runner' && dflt.handtest === 'batch', JSON.stringify(dflt));
 check('briefModes: COMMIT: worker and HANDTEST: on opt out', !optOut.runnerCommit && optOut.commit === 'worker' && optOut.handtest === 'on', JSON.stringify(optOut));
 check('briefModes: a brief with no CHECK line keeps the worker committing and hand-testing on', !bare.runnerCommit && bare.commit === 'worker' && bare.handtest === 'on', JSON.stringify(bare));
+const asked = askedSubjects('1. Add the CLI. Run node smoke.mjs, then commit as "step 1: add usage report".\n2. Fix it, then `git commit -m "fix the parser"`.\n3. Write docs. Commit.\n');
+check('askedSubjects: a step\'s commit subject, with a "step N:" prefix added when it lacks one', asked.get(1) === 'step 1: add usage report' && asked.get(2) === 'step 2: fix the parser' && !asked.has(3), JSON.stringify([...asked]));
 check('briefModes reads HANDTEST: batch', briefModes('HANDTEST: batch\n').handtest === 'batch' && briefModes('x').handtest === 'on' && briefModes('HANDTEST: OFF').handtest === 'off');
 
 for (const l of results) console.log(l);

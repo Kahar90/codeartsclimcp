@@ -10,12 +10,18 @@
 //   E. bench-report --compare <candidate>,<baseline> groups by variant (a row without one counts as its route),
 //      applies the same rule and decision text per workload and overall; bench --variant records the name and a
 //      row without --variant records its route letter.
+//   F. tools/meter.mjs forwards every request unchanged and counts each chat completion's usage per run key
+//      (streamed or not, errors included); bench --meter stores row.metered; bench-report prints the metered
+//      numbers next to fresh and decides the same with or without them. Every route but B lets a lane add a
+//      new test file under checks/ without counting it as out of scope.
 import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import { startMeter } from '../tools/meter.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-benchharness-')));
 const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).replace(/\s+/g, ' ').slice(0, 300) : ''}`);
@@ -107,13 +113,62 @@ let v2 = {}; try { v2 = JSON.parse(fs.readFileSync(out2, 'utf8').trim().split('\
 check('bench --variant records the name in the row', v2.variant === 'v13-probe' && v2.route === 'B', (r2.stdout + r2.stderr).slice(-300));
 // Route D: route C's acceptance CHECK and E2 line, with HANDTEST: batch in place of off and no checks/ scope line.
 const out3 = path.join(tmp, 'results-d.jsonl');
-const r3 = node(['tools/bench.mjs', '--label', 'hd', '--route', 'D', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--results', out3], { env: { ...process.env, CA_BENCH_DIR: bdir } });
+const r3 = node(['tools/bench.mjs', '--label', 'hd', '--route', 'D', '--workload', 'S', '--runs', '1', '--fixes', '0', '--meter', '--fake', 'write:usage.mjs=// fake+write:checks/extra.check.mjs=// a new test+commit:1', 'ok', '--results', out3], { env: { ...process.env, CA_BENCH_DIR: bdir } });
 let d3 = {}; try { d3 = JSON.parse(fs.readFileSync(out3, 'utf8').trim().split('\n')[0]); } catch {}
 const briefD = (() => { try { return fs.readFileSync(path.join(d3.dir, 'tasks', 'usage.md'), 'utf8'); } catch { return ''; } })();
 check('route D writes a row with route and variant D', d3.route === 'D' && d3.variant === 'D' && d3.fake === true, (r3.stdout + r3.stderr).slice(-300));
 check('route D adds the acceptance CHECK, HANDTEST: batch and COMMIT: runner, without HANDTEST: off or the checks/ scope line', /CHECK: node smoke\.mjs\r?\nCHECK: node checks\/accept\.check\.mjs/.test(briefD) && /^HANDTEST: batch$/m.test(briefD) && /^COMMIT: runner$/m.test(briefD) && !/HANDTEST: off/.test(briefD) && !/new test files under checks/.test(briefD), briefD.slice(-300));
 check('route D copies the acceptance file into the lane', !!d3.dir && fs.existsSync(path.join(d3.dir, 'checks', 'accept.check.mjs')));
+check('route D: a new test file under checks/ is not out of scope', JSON.stringify(d3.outOfScope) === '["page1.html"]', JSON.stringify(d3.outOfScope));
+check('bench --meter stores row.metered next to fresh (no model call against the fake server)', d3.metered && d3.metered.calls === 0 && d3.metered.fresh === 0 && 'fresh' in d3, JSON.stringify(d3.metered));
+check('a run without --meter has no metered numbers', d.metered === null, JSON.stringify(d.metered));
 check('the row carries the hidden result, scope and fix rounds', d.hidden?.total === 25 && JSON.stringify(d.outOfScope) === '["page1.html"]' && d.fixRounds === 3 && d.wallMs > 0, JSON.stringify({ h: d.hidden?.total, o: d.outOfScope, f: d.fixRounds }));
+
+// F. The meter against a stub upstream: a streamed completion, a plain JSON completion, an error and a /models read.
+{
+  const seen = [];
+  const sse = ['data: {"choices":[{"delta":{"content":"hi"}}]}', 'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":600},"completion_tokens_details":{"reasoning_tokens":200}}}', 'data: [DONE]', ''].join('\n\n');
+  const upstream = http.createServer((req, res) => {
+    const chunks = []; req.on('data', (x) => chunks.push(x)); req.on('end', () => {
+      seen.push({ path: req.url, body: Buffer.concat(chunks).toString(), enc: req.headers['accept-encoding'] || '' });
+      if (req.url.endsWith('/models')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":[]}'); return; }
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      if (body.model === 'bad') { res.writeHead(500); res.end('{"error":"boom"}'); return; }
+      if (body.stream) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sse.slice(0, 40)); setTimeout(() => res.end(sse.slice(40)), 20); return; }
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
+    });
+  });
+  await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok));
+  const logs = path.join(tmp, 'meter'); fs.mkdirSync(logs);
+  const meter = await startMeter({ upstream: `http://127.0.0.1:${upstream.address().port}/openai/v1`, logFile: (k) => path.join(logs, `${k}.jsonl`) });
+  const post = (key, body) => fetch(`${meter.url(key)}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', 'accept-encoding': 'gzip' }, body: JSON.stringify(body) }).then((x) => x.text());
+  const streamed = await post('run-1', { model: 'glm-5.3', stream: true });
+  await post('run-1', { model: 'glm-5.3' });
+  await post('run-1', { model: 'bad' });
+  await post('run-2', { model: 'glm-5.3' });
+  const models = await fetch(`${meter.url('run-1')}/models`).then((x) => x.text());
+  const t1 = meter.totals('run-1'); const t2 = meter.totals('run-2');
+  await meter.close(); upstream.close();
+  check('meter: the stream reaches the lane unchanged and the upstream path keeps its base', streamed === sse && seen[0]?.path === '/openai/v1/chat/completions' && models === '{"data":[]}' && seen.some((x) => x.path === '/openai/v1/models'), JSON.stringify(seen.map((x) => x.path)));
+  check('meter: the request body is forwarded unchanged, without accept-encoding', seen[0]?.body === JSON.stringify({ model: 'glm-5.3', stream: true }) && seen.every((x) => !x.enc), JSON.stringify(seen[0]));
+  check('meter: every chat completion is a call, errors included, and /models is not', t1.calls === 3 && t1.errors === 1 && t2.calls === 1, JSON.stringify(t1));
+  check('meter: input is prompt minus cached, output is completion minus reasoning, fresh is their sum', t1.input === 400 + 50 && t1.cacheRead === 600 && t1.reasoning === 200 && t1.output === 100 + 10 && t1.fresh === 450 + 110 + 200, JSON.stringify(t1));
+  check('meter: totals are kept per run key', t2.input === 50 && t2.output === 10 && t2.fresh === 60, JSON.stringify(t2));
+  const logged = fs.readFileSync(path.join(logs, 'run-1.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  check('meter: each call is logged with its model, status and usage', logged.length === 3 && logged[0].model === 'glm-5.3' && logged[0].usage?.prompt_tokens === 1000 && logged[2].status === 500, JSON.stringify(logged.map((x) => [x.model, x.status])));
+}
+// F. bench-report prints the metered numbers next to fresh; the verdict ignores them.
+{
+  const metered = (r, k) => ({ ...r, metered: { calls: 20 + k, errors: 0, input: 30000, output: 4000, reasoning: 9000, cacheRead: 200000, fresh: 43000 + k } });
+  const plain = set(better); const withMeter = plain.map((r, k) => metered(r, k));
+  const a = rep(plain); const m = rep(withMeter);
+  check('bench-report: metered fresh and calls are reported per group', m?.workloads?.S?.routes?.C?.metrics?.meteredFresh?.median != null && m.workloads.S.routes.C.metrics.meteredCalls.median != null && a?.workloads?.S?.routes?.C?.metrics?.meteredFresh?.unknown === 3, JSON.stringify(m?.workloads?.S?.routes?.C?.metrics?.meteredFresh));
+  check('bench-report: the metered numbers do not change the decision', JSON.stringify(a?.decision) === JSON.stringify(m?.decision) && JSON.stringify(a?.workloads?.S?.decision) === JSON.stringify(m?.workloads?.S?.decision), JSON.stringify(m?.decision));
+  const f = path.join(tmp, 'mtext.jsonl'); fs.writeFileSync(f, withMeter.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  const lines = node(['tools/bench-report.mjs', '--results', f]).stdout.split('\n');
+  const at = (k) => lines.findIndex((l) => l.trim().startsWith(k + ' '));
+  check('bench-report: the printed metered rows sit right after fresh', at('freshTotal') >= 0 && at('meteredFresh') === at('freshTotal') + 1 && at('meteredCalls') === at('freshTotal') + 2 && /meteredFresh\s+43\.\dk/.test(lines[at('meteredFresh')]), lines.filter((l) => /fresh|metered/.test(l)).join(' | '));
+}
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 console.log(results.join('\n'));

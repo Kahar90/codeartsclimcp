@@ -114,7 +114,23 @@ export function builderRules({ task, runnerCommit, handtest = 'on', step, stepLi
 // sandbox and none of 134 with one, and legitimate no-timeout calls took at most 10.2 s.
 export const checkHelp = (task) => `\n\nRun a CHECK line with \`node tasks/${task}.lane/check.mjs <N>\` (1 = first line, \`all\` = every line, no argument lists them). It runs outside your sandbox, where the local network works, and prints the output and exit code. Use it instead of running a check command directly.\nPass a timeout of 600000 on the bash call for the check helper and for every test, install and build command: a bash call without a timeout is stopped after 30 s.`;
 
-export const stepSubject = (step) => `step ${step.n}: ${oneLine(step.text, 120)}`;
+// The commit subject a numbered step asks for (`commit as "step 1: add usage report"`), per step number. Under
+// COMMIT: runner the runner commits with it, so a brief written for a worker commit gets the subject it names:
+// on a 0.14.0 candidate S lane the runner's default subject made the reviewer fail the lane over the message.
+// A subject without its "step N:" prefix gets one, since the runner tracks steps by that prefix.
+const ASKED_RE = /\bcommit(?:\s+(?:it|this|this step|the step|the change|them))?\s+(?:as|-m|with\s+(?:the\s+)?(?:subject|message))\s+["\u201c'`]([^"\u201d'`\r\n]{1,200})["\u201d'`]/i;
+export function askedSubjects(brief) {
+  const out = new Map();
+  for (const m of String(brief).matchAll(/^\s*(\d+)\.\s+(.+)$/gm)) {
+    const asked = (m[2].match(ASKED_RE) || [])[1];
+    if (!asked) continue;
+    const n = Number(m[1]); const s = oneLine(asked, 200);
+    out.set(n, new RegExp(`^step\\s*${n}\\s*:`, 'i').test(s) ? s : `step ${n}: ${s}`);
+  }
+  return out;
+}
+
+export const stepSubject = (step, asked) => asked || `step ${step.n}: ${oneLine(step.text, 120)}`;
 
 export function nextStepPrompt({ subject, next, lines = [], lastStep, handtest = 'on', carried = [] }) {
   return `The runner committed the previous step as "${subject}"${carried.length ? ` with CHECK ${lineWords(carried)} still failing; the final gate runs it after the last step` : ''}. Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass. ${stepGate({ step: next, lines, lastStep })}${handtest === 'on' ? '' : ' ' + handtestRule({ handtest, runnerCommit: true, perStep: true, isLast: next.n === lastStep })}`;

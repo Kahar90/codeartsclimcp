@@ -8,7 +8,7 @@ import { authProblem } from './authsignal.mjs';
 import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, buildEffortModel, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
-import { briefModes, builderRules, carryHint, checkHelp, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
+import { askedSubjects, briefModes, builderRules, carryHint, checkHelp, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
 import { classifyError, recordRetry, retryFor } from './errclass.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
@@ -84,6 +84,7 @@ export async function runLane(repoArg, task, opts = {}) {
   const HANDTEST_MODES = ['off', 'batch'];
   const HANDTEST = HANDTEST_MODES.includes(MODES.handtest) && checks.length > 0 ? MODES.handtest : 'on';
   const stepChecks = checksByStep(brief, stepList);
+  const ASKED_SUBJECTS = askedSubjects(brief);
   if (MODES.commit !== 'worker' && MODES.commit !== 'runner') say(`brief warning: COMMIT: ${MODES.commit} is not runner or worker; the worker commits`);
   if (HANDTEST_MODES.includes(MODES.handtest) && !checks.length) say(`brief warning: HANDTEST: ${MODES.handtest} needs at least one CHECK line; ignored`);
   if (MODES.handtest !== 'on' && !HANDTEST_MODES.includes(MODES.handtest)) say(`brief warning: HANDTEST: ${MODES.handtest} is not off or batch; hand-testing stays on`);
@@ -1415,7 +1416,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (!head) return off(headUnknownReason(headRes, 'HEAD'));
     const missing = uncommittedSteps(S.stepList, S.commitLog);
     const step = stepList.find((x) => x.n === missing[0]) || (stepCount === 0 && !S.commitLog.some((c) => /^step\s*1\s*:/i.test(c.subject)) ? { n: 1, text: task } : null);
-    const subject = step ? stepSubject(step) : fixSubject;
+    const subject = step ? stepSubject(step, ASKED_SUBJECTS.get(step.n)) : fixSubject;
     const lines = step && stepCount > 0 ? stepChecks(step.n) : stepChecks(null);
     phase('gate', `runner commit: checks for ${step ? `step ${step.n}` : 'the fix'}`);
     L(`== runner commit: ${dr.paths.length} changed path${dr.paths.length === 1 ? '' : 's'}; ${lines.length} CHECK line${lines.length === 1 ? '' : 's'} for ${step ? `step ${step.n}` : 'the fix'}`);
@@ -1595,6 +1596,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // One builder for the final review prompt, so the normal and the speculative review send the exact
   // same text: the template (or tasks/<task>.review.md), the step-review appendix, the prepared
   // context and, for a fix round, the previous findings block that names the fix range.
+  // Under COMMIT: runner the builder cannot commit or amend, so a commit-message finding can never be fixed.
+  const runnerCommitNote = () => ((S.runnerCommits || []).length ? '\n\nCOMMIT: runner is set for this lane: the runner made its commits and chose their subjects. Do not judge commit messages or ask for an amend.' : '');
   const finalReviewPrompt = (prev) => {
     const rf = path.join(repo, 'tasks', `${task}.review.md`);
     const custom = fs.existsSync(rf);
@@ -1609,7 +1612,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       // replacement would be read as a replacement directive and corrupt or inject into the fix prompt.
       let rb = fs.readFileSync(path.join(SKILL, 'templates', 'review-fix.md'), 'utf8')
         .replaceAll('{TASK}', () => task).replaceAll('{START}', () => START).replaceAll('{FROM}', () => prev.to).replaceAll('{FINDINGS}', () => prev.text || '(no findings recorded)');
-      rb += reviewContext(prev.to, { fixRange: true }) + quoteChangedFiles(repo, prev.to);
+      rb += runnerCommitNote() + reviewContext(prev.to, { fixRange: true }) + quoteChangedFiles(repo, prev.to);
       if (custom) rb += `\n\nAdditional review instructions (tasks/${task}.review.md):\n${fs.readFileSync(rf, 'utf8')}`;
       return rb;
     }
@@ -1617,7 +1620,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       : fs.readFileSync(path.join(SKILL, 'templates', 'review.md'), 'utf8').replaceAll('{TASK}', () => task).replaceAll('{START}', () => START);
     rb += stepReviewAppendix();
     const from = prev && prev.to ? prev.to : START;
-    rb += reviewContext(from) + quoteChangedFiles(repo, from);
+    rb += runnerCommitNote() + reviewContext(from) + quoteChangedFiles(repo, from);
     return rb;
   };
   const startFinalReview = async (prev, forceFresh) => {
