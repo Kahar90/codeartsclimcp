@@ -81,7 +81,7 @@ export async function runLane(repoArg, task, opts = {}) {
       '// This asks the runner (outside the sandbox) to run a CHECK line and prints its result.',
       `//   node tasks/${task}.lane/check.mjs        list the CHECK lines`,
       `//   node tasks/${task}.lane/check.mjs <N>    run CHECK line N (1-based)`,
-      `//   node tasks/${task}.lane/check.mjs all     run every line in order, stop at the first failure`,
+      `//   node tasks/${task}.lane/check.mjs all     run every line in order (serial stops at the first failure; parallel reports every line)`,
       "import fs from 'node:fs';",
       "import path from 'node:path';",
       'const CHECKS = ' + JSON.stringify(checks) + ';',
@@ -292,6 +292,7 @@ export async function runLane(repoArg, task, opts = {}) {
   const countedSteps = new Set();    // step-finish part ids already billed (a reconnect replays events)
   const roleOf = (sid) => (sid === S.reviewSession || reviewSessions.has(sid) ? 'review' : builderSessions.has(sid) ? 'build' : 'other');
   const roles = new Map();       // messageID -> role
+  const compactMsgs = new Set(); // messageIDs of summary/compaction messages: never classified as worker signals
   const msgModel = new Map();    // messageID -> providerID/modelID of assistant messages
   const sessionModel = new Map(); // sid -> the model the runner sent there (fallback when a message carries none)
   const parts = new Map();       // partID -> { type, text, logged }
@@ -331,7 +332,7 @@ export async function runLane(repoArg, task, opts = {}) {
     const p = parts.get(pid); if (!p || p.logged) return; p.logged = true;
     const t = (p.text || '').trim(); if (!t) return;
     // Surface a decision/permission request from a builder reply once per part.
-    if (p.type === 'text' && roleOf(p.sid) === 'build') raiseSignal(classifySignal({ text: t, agentRole: 'build', source: 'assistant' }));
+    if (p.type === 'text' && roleOf(p.sid) === 'build' && !p.summary && !compactMsgs.has(p.messageID)) raiseSignal(classifySignal({ text: t, agentRole: 'build', source: 'assistant' }));
     if (p.type === 'reasoning') L(`  ~ think: ${oneLine(t, 300)}`); else { lastWorkerReply = t; L('  assistant:'); block('│ ', t); }
   };
   const toolInput = (tool, inp = {}) => oneLine(inp.command ?? inp.filePath ?? inp.path ?? inp.pattern ?? inp.url ?? inp.description ?? JSON.stringify(inp), 200);
@@ -339,7 +340,7 @@ export async function runLane(repoArg, task, opts = {}) {
   const onEvent = (e) => {
     const pr = e.properties || {};
     const sid = pr.sessionID || pr.part?.sessionID || pr.info?.sessionID;
-    if (e.type !== 'server.heartbeat' && e.type !== 'message.part.delta') { try { fs.writeSync(raw, JSON.stringify({ t: now(), ...e }) + '\n'); } catch {} }
+    if (e.type !== 'server.heartbeat' && e.type !== 'message.part.delta' && e.type !== 'tool-request-delta') { try { fs.writeSync(raw, JSON.stringify({ t: now(), ...e }) + '\n'); } catch {} }
     if (e.type === 'server.heartbeat') return;
     if (sid && sess[sid]) { sx(sid).lastAct = now(); S.lastEventAt = now(); }
     switch (e.type) {
@@ -361,6 +362,7 @@ export async function runLane(repoArg, task, opts = {}) {
       }
       case 'message.updated': {
         const info = pr.info || {}; if (info.id) roles.set(info.id, info.role);
+        if (info.id && (info.summary === true || info.mode === 'compaction')) compactMsgs.add(info.id);
         if (info.id && info.role === 'assistant' && info.providerID && info.modelID) msgModel.set(info.id, `${info.providerID}/${info.modelID}`);
         if (info.role === 'assistant' && info.error && sid && !(sx(sid).aborting && /Abort/i.test(info.error.name || ''))) sx(sid).error = info.error;
         break;
@@ -380,7 +382,8 @@ export async function runLane(repoArg, task, opts = {}) {
         }
         if (part.type === 'text' || part.type === 'reasoning') {
           const p = parts.get(part.id) || { type: part.type, text: '' }; p.type = part.type; if (typeof part.text === 'string' && part.text.length >= (p.text || '').length) p.text = part.text;
-          p.sid = sid; parts.set(part.id, p); if (part.time?.end) flushPart(part.id);
+          p.sid = sid; p.messageID = part.messageID || p.messageID; p.summary = part.summary === true || p.summary;
+          parts.set(part.id, p); if (part.time?.end) flushPart(part.id);
           if (sid === S.activeSession && !sx(sid).tools.size) S.activity = part.type === 'reasoning' ? 'thinking' : 'writing reply';
           if (sid === S.activeSession && part.type === 'text') S.lastTextAt = now();
         } else if (part.type === 'tool') {
@@ -756,6 +759,13 @@ export async function runLane(repoArg, task, opts = {}) {
       if (S.blocker && S.blocker.kind === WRAPPER_KIND && !tools.some((t) => t.helperWrapper || helperInCommand(t.input))) clearBlocker('the wrapper exited');
       const wstall = wrapperStallSignal(tools);
       if (wstall && (!S.blocker || S.blocker.kind === WRAPPER_KIND) && !(S.blocker && S.blocker.key === wstall.key)) raiseSignal(wstall);
+      if (CFG.bashStall > 0) {
+        const slowBash = tools.filter((t) => /^bash$/i.test(String(t.tool || '')) && !(t.helperWrapper || helperInCommand(t.input)) && now() - t.since > CFG.bashStall * 1000).sort((a, b) => a.since - b.since)[0];
+        if (slowBash) {
+          L(`== watchdog: bash tool running ${dur(now() - slowBash.since)} (> ${CFG.bashStall}s): abort and resume with native tools`); await abort(sid);
+          return { kind: 'bash-stall', what: `bash tool ran over ${CFG.bashStall}s: ${oneLine(slowBash.input, 120)}`, nudge: `Your previous turn was interrupted because a bash command ran over ${CFG.bashStall}s. Do not use bash for reading, searching or editing files: use the native Read, Grep, Glob and Edit tools instead, and keep bash commands short. Run \`git status --short\` once, then continue with the remaining steps of the brief.` };
+        }
+      }
       const oldest = tools.reduce((m, t) => Math.min(m, t.since), Infinity);
       if (tools.length && now() - oldest > CFG.toolStall * 1000) {
         const t = tools.find((x) => x.since === oldest);
@@ -839,6 +849,13 @@ export async function runLane(repoArg, task, opts = {}) {
         if (ap) { L(`  ! ${ap.message}`); S.keysMessage = ap.message; return { ok: false, sid, reason: 'auth', exit: 3, what: ap.message, keys: ap.message }; }
       }
       if (cls === 'auth') return { ok: false, sid, reason: 'auth', exit: 3, what };
+      // A model name the provider does not know is a configuration error: end at once instead of retrying.
+      if (o.kind === 'error' && /ProviderModelNotFoundError/i.test(o.error.name || '')) {
+        const detail = oneLine(o.error.data?.message || o.error.message || JSON.stringify(o.error), 300);
+        const msg = `ProviderModelNotFoundError: ${detail} (configured model: ${model})`;
+        L(`  ! ${msg}; configuration error, not retrying`);
+        return { ok: false, sid, reason: msg, exit: 1, what: msg };
+      }
       if (netErr) {
         const netWaitS = CFG.netWait > 0 ? CFG.netWait : 1800;
         let netLoggedAt = 0;
@@ -882,7 +899,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         L('== codearts server died: restarting'); phase('restart', 'restarting codearts server');
         try { await server.start(); S.server = { url: server.url, pw: server.pw, pid: server.child.pid, version: server.version }; } catch (err) { return { ok: false, sid, reason: `server restart failed: ${err.message}` }; }
       }
-      const backoff = cls === 'think' ? 5 : cls === 'rate' || cls === 'transport' ? 120 * interruptions : 15;
+      const backoff = cls === 'think' || cls === 'bash-stall' ? 5 : cls === 'rate' || cls === 'transport' ? 120 * interruptions : 15;
       phase('backoff');
       if (!(await waitInterruptible(backoff, `backoff after ${cls}`))) return { ok: false, sid, reason: 'stopped' };
       phase(label, 'resuming');
@@ -910,6 +927,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         }
         if (switched) await waitForSlot(model);
         await send(sid, label === 'review' ? resumeText('think', o.what) : o.nudge, model, agent);
+      } else if (o.kind === 'bash-stall') {
+        await send(sid, o.nudge, model, agent);
       } else if (++sameSessionFails >= 2 && freshSession) {
         sid = await newSession(`${task} ${label} (fresh)`); sameSessionFails = 0;
         if (label === 'build' || label === 'fix') builderSessions.add(sid);
@@ -998,8 +1017,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     let cachedFp; let fpKnown = false;
     const currentFp = () => { if (!fpKnown) { cachedFp = contentFingerprint(); fpKnown = true; } return cachedFp; };
     const keepFp = (value) => { if (typeof value === 'string' && value) { cachedFp = value; fpKnown = true; } else { cachedFp = undefined; fpKnown = false; } };
-    const runLine = async (n, cmd) => {
-      const fpBefore = currentFp();
+    const runLine = async (n, cmd, fixedFp) => {
+      const fpBefore = fixedFp === undefined ? currentFp() : fixedFp;
       let hit = null;
       if (fpBefore) for (let i = checkCache.length - 1; i >= 0; i--) { const e = checkCache[i]; if (e.n === n && e.cmd === cmd && e.fp === fpBefore) { hit = e; break; } }
       if (hit) {
@@ -1009,17 +1028,34 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       }
       L(`  > check service: ${n} ${cmd}`);
       const t0 = now(); const r = await runCheck(cmd);
-      const fpAfter = contentFingerprint();
-      const fp = fpAfter && fpAfter === fpBefore ? fpBefore : null;
-      keepFp(fpAfter);
+      const fpAfter = fixedFp === undefined || r.code === 0 ? contentFingerprint() : null;
+      const fp = fpAfter && fpBefore && fpAfter === fpBefore ? fpBefore : null;
+      if (fixedFp === undefined) keepFp(fpAfter);
       L(`  < check service: exit ${r.code} (${dur(now() - t0)})`);
       S.workerChecks.push({ n, cmd, code: r.code, ms: r.ms, at: now(), head, clean, fp }); save(true);
       if (fp && r.code === 0) { checkCache.push({ n, cmd, fp, code: r.code, ms: r.ms, out: r.out }); while (checkCache.length > 64) checkCache.shift(); }
       return { n, cmd, code: r.code, ms: r.ms, out: r.out };
     };
+    // Check parallelism: default 1; CHECK_PARALLEL env wins over brief line; capped at 8, results in order.
+    const briefParallel = Number((brief.match(/^\s*CHECK_PARALLEL:\s*(\d+)/m) || [])[1]) || 0;
+    const envRaw = process.env.CHECK_PARALLEL;
+    const envParallel = envRaw !== undefined && envRaw !== '' && Number.isFinite(Number(envRaw)) ? Number(envRaw) : null;
+    const want = envParallel !== null ? envParallel : (briefParallel || 1);
+    const width = Math.max(1, Math.min(Math.floor(want), 8, checks.length || 1));
     const lines = [];
     if (arg === 'all') {
-      for (let i = 0; i < checks.length; i++) { const rec = await runLine(i + 1, checks[i]); lines.push(rec); if (rec.code !== 0) break; }
+      if (width <= 1) {
+        for (let i = 0; i < checks.length; i++) { const rec = await runLine(i + 1, checks[i]); lines.push(rec); if (rec.code !== 0) break; }
+      } else {
+        L(`== check service: ${checks.length} lines, up to ${width} in parallel`);
+        const startFp = contentFingerprint();
+        const results = await runOrdered(checks, (c, i) => runLine(i + 1, c, startFp), { concurrency: width });
+        for (const res of results) {
+          if (!res) continue;
+          if (res.error) lines.push({ n: res.index + 1, cmd: checks[res.index], code: 1, out: `check service error: ${oneLine(String((res.error && res.error.message) || res.error), 300)}`, ms: 0 });
+          else lines.push(res.value);
+        }
+      }
     } else if (/^\d+$/.test(arg) && Number(arg) >= 1 && Number(arg) <= checks.length) {
       lines.push(await runLine(Number(arg), checks[Number(arg) - 1]));
     } else {
@@ -1028,7 +1064,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       writeCheckResult(req.id, { id: req.id, code: 2, out: msg, at: now() });
       return;
     }
-    const code = lines.length ? lines[lines.length - 1].code : 2;
+    const badLine = lines.find((x) => x.code !== 0);
+    const code = badLine ? badLine.code : (lines.length ? lines[lines.length - 1].code : 2);
     const out = lines.map((x) => `== check ${x.n}: ${x.cmd}\n` + String(x.out || '').replace(/\s+$/, '').split(/\r?\n/).slice(-60).join('\n')).join('\n');
     writeCheckResult(req.id, { id: req.id, code, out, at: now() });
   };

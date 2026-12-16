@@ -32,6 +32,7 @@ export const CFG = {
   get stepReview() { return process.env.STEP_REVIEW_MODEL || (HAS_MAAS() ? 'maas/deepseek-v4.1-flash' : ''); },
   stall: num('STALL_S', 240),          // model silent this long while busy -> abort + resume
   toolStall: num('TOOL_STALL_S', 900), // one tool call running this long -> abort + resume
+  bashStall: num('BASH_STALL_S', 0),   // opt-in: a bash tool call (not the lane helper) running this long -> abort + resume with native tools (0 disables)
   think: num('THINK_S', 480),
   // After 2 thinking stalls in a build or fix phase, switch the builder to this model (same session, context kept).
   // GLM 5.3 got stuck re-planning big existing UI files twice; flash finished both lanes. '' or 'none' disables.
@@ -190,10 +191,13 @@ export function configuredModels() {
 }
 export function providerModels(prefix, base = {}) {
   const models = { ...base };
+  const limit = (k, d) => { const n = Number(process.env[k]); return Number.isFinite(n) && n > 0 ? Math.floor(n) : d; };
+  const context = limit('CA_MODEL_CONTEXT', 128000);
+  const output = limit('CA_MODEL_OUTPUT', 16384);
   const re = new RegExp(`^${prefix}/(.+)$`);
   for (const { model, label } of configuredModels()) {
     const m = model.match(re);
-    if (m && m[1] && !models[m[1]]) models[m[1]] = { name: `${m[1]} (${label})`, reasoning: true, limit: { context: 128000, output: 32768 } };
+    if (m && m[1] && !models[m[1]]) models[m[1]] = { name: `${m[1]} (${label})`, reasoning: true, limit: { context, output } };
   }
   return models;
 }

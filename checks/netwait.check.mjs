@@ -35,11 +35,12 @@ if (fn('waitOnline')) {
   check('waitOnline has a default probe (DNS or HTTPS to the model host) when none is given', /lookup|resolve|https?\.request|fetch\(/.test(fs.readFileSync(path.join(ROOT, 'runner', 'netwait.mjs'), 'utf8')));
 }
 if (fn('defaultProbe')) {
-  const savedBase = process.env.MAAS_BASE_URL;
+  const savedEnv = ['MAAS_BASE_URL', 'BUILD_MODEL', 'REVIEW_MODEL', 'CA_CUSTOM_BASE_URL'].map((k) => [k, process.env[k]]);
   const free = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
   const closedPort = await free();
   let server = null; let mode = 'ok'; const seen = [];
   try {
+    delete process.env.BUILD_MODEL; delete process.env.REVIEW_MODEL; delete process.env.CA_CUSTOM_BASE_URL;
     server = http.createServer((req, res) => {
       seen.push({ method: req.method, url: req.url, host: req.headers.host });
       if (mode === 'error') { res.writeHead(503); res.end('nope'); return; }
@@ -59,7 +60,7 @@ if (fn('defaultProbe')) {
     check('defaultProbe returns false for an unreachable endpoint', online === false, `port ${closedPort} online=${online}`);
   } finally {
     if (server) await new Promise((res) => server.close(res));
-    if (savedBase === undefined) delete process.env.MAAS_BASE_URL; else process.env.MAAS_BASE_URL = savedBase;
+    for (const [k, v] of savedEnv) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 }
 if (fn('detectSleep')) {

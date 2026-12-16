@@ -101,7 +101,7 @@ Run `ca doctor`; every failing row has a fix line. Common ones:
 - **Model service timeouts**: lanes back off 2, 4, 6 minutes and resume; see
   `interruptions` in the summary.
 
-Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `CA_CUSTOM_BASE_URL`, `CA_CUSTOM_API_KEY`, `STALL_S`, `TOOL_STALL_S`, `THINK_S`, `MAX_RETRIES`,
+Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `CA_CUSTOM_BASE_URL`, `CA_CUSTOM_API_KEY`, `CA_MODEL_CONTEXT` (128000) and `CA_MODEL_OUTPUT` (16384) (limits for custom or unknown models), `STALL_S`, `TOOL_STALL_S`, `BASH_STALL_S` (0; off by default, opt-in: a bash tool call other than the lane check helper running longer aborts the turn and resumes with a note to use native Read/Grep), `THINK_S`, `MAX_RETRIES`,
 `MAX_FIXES`, `CHECK_TIMEOUT`, `LANE_TIMEOUT`, `NO_COMMIT_S` (900; `0` disables: a running builder
 with no new commit this long raises a blocker the lead sees at once), `FIRST_WRITE_S` (300) and `READ_STREAK` (25) (the runner steers a builder
 that stays this long or reads this many times without changing a file to make its first change; `0` disables each, a brief line

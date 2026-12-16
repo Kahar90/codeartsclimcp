@@ -27,12 +27,12 @@ delete base.STEP_REVIEW;
 // CHECK 1 counts its runs and serves HTTP on loopback; CHECK 2 fails unless page2.html exists.
 const C1 = 'node -e "require(\'fs\').appendFileSync(\'tasks/work.lane/count1.txt\',\'x\');const s=require(\'http\').createServer((q,r)=>r.end(\'pong\')).listen(0,\'127.0.0.1\',async()=>{const t=await (await fetch(\'http://127.0.0.1:\'+s.address().port)).text();console.log(\'got \'+t);s.close()})"';
 const C2 = 'node -e "require(\'fs\').appendFileSync(\'tasks/work.lane/count2.txt\',\'x\');if(!require(\'fs\').existsSync(\'page2.html\')){console.log(\'boom: page2 missing\');process.exit(3)}console.log(\'page2 ok\')"';
-async function lane(name, script) {
+async function lane(name, script, checkLines = [C1, C2], briefExtra = '') {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\n');
-  fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), `Goal: two pages.\n1. Write page1.html. Commit.\n2. Write page2.html. Commit.\nCHECK: ${C1}\nCHECK: ${C2}\n`);
+  fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), `Goal: two pages.\n${briefExtra}1. Write page1.html. Commit.\n2. Write page2.html. Commit.\n${checkLines.map((c) => `CHECK: ${c}\n`).join('')}`);
   const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
   g('init', '-q'); g('add', '-A'); g('-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init');
   const r = await run(process.execPath, [CA, 'lane', repo, 'work'], { cwd: repo, env: base, timeout: 200000 });
@@ -45,9 +45,13 @@ async function lane(name, script) {
 
 // A: worker runs check 2 too early (fails), lists checks, asks for a bad N, then finishes and runs all green
 // B: worker runs all, then commits again: the gate must run the checks itself
-const [rA, rB] = await pool(4, [
+// S: three slow CHECK lines with explicit CHECK_PARALLEL: 3: run all serves them in parallel (well under 3x one line) and prints CHECK order
+const SLOW_MS = 1500;
+const slowCheck = (i) => `node -e "const fs=require('fs');const t0=Date.now();setTimeout(()=>{fs.writeFileSync('tasks/work.lane/slow${i}.txt',t0+' '+Date.now());console.log('slow${i} ok')},${SLOW_MS})"`;
+const [rA, rB, rS] = await pool(4, [
   () => lane('svc', ['commit:1+run:2+run:+run:9+commit:2+run:all+ok']),
   () => lane('stale', ['commit:1+commit:2+run:all+commit:3+ok']),
+  () => lane('slow', ['commit:1+commit:2+run:all+ok'], [slowCheck(1), slowCheck(2), slowCheck(3)], 'CHECK_PARALLEL: 3\n'),
 ]);
 const r = rA;
 check('lane ends DONE', r.code === 0 && r.st?.result === 'done', `${r.code} ${r.st?.result} ${r.st?.reason || ''}`);
@@ -69,6 +73,15 @@ check('the request and result files leave the work tree clean', !/tasks\/work\.l
 
 check('a commit after the worker run: lane DONE and the gate ran both checks again (no reuse)', rB.code === 0 && rB.count1 === 2 && rB.count2 === 2 && !(rB.st?.gates || []).some((x) => x.reused),
   `${rB.code} count1 ${rB.count1} count2 ${rB.count2}`);
+
+const slowTimes = [1, 2, 3].map((i) => {
+  try { return fs.readFileSync(path.join(rS.repo, 'tasks', 'work.lane', `slow${i}.txt`), 'utf8').trim().split(/\s+/).map(Number); } catch { return null; }
+});
+const slowSpan = slowTimes.every((x) => x && x.length === 2) ? Math.max(...slowTimes.map((x) => x[1])) - Math.min(...slowTimes.map((x) => x[0])) : Infinity;
+const slowAll = rS.runs.find((x) => x.arg === 'all');
+check('run all serves 3 slow CHECK lines in parallel: span is well under 3x one line', rS.code === 0 && rS.st?.result === 'done' && slowAll && slowAll.code === 0 && slowSpan < SLOW_MS * 2,
+  `span ${slowSpan}ms (slow ${SLOW_MS}ms each) ${JSON.stringify(slowAll).slice(0, 200)}`);
+check('run all prints slow CHECK outputs in CHECK order', slowAll && /slow1 ok[\s\S]*slow2 ok[\s\S]*slow3 ok/.test(slowAll.out || ''), JSON.stringify(slowAll).slice(0, 300));
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;

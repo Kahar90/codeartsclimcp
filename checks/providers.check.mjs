@@ -138,4 +138,58 @@ assert.equal(p.custom, undefined);
 assert.equal(env.CUSTOM_PROVIDER_KEYS, 'maas');
 `);
 
+run({
+  MAAS_API_KEY: 'example-maas-only',
+  CA_CUSTOM_BASE_URL: 'https://example.invalid/v1',
+  CA_CUSTOM_API_KEY: 'example-custom-only',
+  BUILD_MODEL: 'custom/limit-default',
+  REVIEW_MODEL: 'maas/glm-5.3',
+}, `
+const env = caEnv();
+const p = JSON.parse(env.OPENCODE_CONFIG_CONTENT).provider;
+assert.deepEqual(p.custom.models['limit-default'].limit, { context: 128000, output: 16384 });
+assert.deepEqual(p.maas.models['glm-5.3'].limit, { context: 200000, output: 65536 });
+`);
+
+run({
+  MAAS_API_KEY: 'example-maas-only',
+  CA_CUSTOM_BASE_URL: 'https://example.invalid/v1',
+  CA_CUSTOM_API_KEY: 'example-custom-only',
+  CA_MODEL_CONTEXT: '400000',
+  CA_MODEL_OUTPUT: '64000',
+  BUILD_MODEL: 'custom/limit-set',
+  REVIEW_MODEL: 'maas/glm-5.3',
+}, `
+const env = caEnv();
+const p = JSON.parse(env.OPENCODE_CONFIG_CONTENT).provider;
+assert.deepEqual(p.custom.models['limit-set'].limit, { context: 400000, output: 64000 });
+assert.deepEqual(p.maas.models['glm-5.3'].limit, { context: 200000, output: 65536 });
+`);
+
+run({
+  MAAS_API_KEY: 'example-maas-only',
+  CA_CUSTOM_BASE_URL: 'https://example.invalid/v1',
+  CA_CUSTOM_API_KEY: 'example-custom-only',
+  CA_MODEL_CONTEXT: 'nope',
+  CA_MODEL_OUTPUT: '0',
+  BUILD_MODEL: 'custom/limit-invalid',
+}, `
+const env = caEnv();
+const p = JSON.parse(env.OPENCODE_CONFIG_CONTENT).provider;
+assert.deepEqual(p.custom.models['limit-invalid'].limit, { context: 128000, output: 16384 });
+`);
+
+run({
+  MAAS_API_KEY: 'example-maas-only',
+  CA_CUSTOM_BASE_URL: 'https://example.invalid/v1',
+  CA_CUSTOM_API_KEY: 'example-custom-only',
+  CA_MODEL_CONTEXT: '-5',
+  CA_MODEL_OUTPUT: '32000',
+  BUILD_MODEL: 'custom/limit-partial',
+}, `
+const env = caEnv();
+const p = JSON.parse(env.OPENCODE_CONFIG_CONTENT).provider;
+assert.deepEqual(p.custom.models['limit-partial'].limit, { context: 128000, output: 32000 });
+`);
+
 console.log('PASS custom provider contract');

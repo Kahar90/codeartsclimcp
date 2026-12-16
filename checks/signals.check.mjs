@@ -263,9 +263,38 @@ async function scenStepsstuck() {
   return list;
 }
 
+// ---------- provider model not found is a configuration error, no retry ----------
+async function scenModel() {
+  const { list, chk } = makeChk();
+  const mRepo = makeRepo('modelerr', ['model', 'ok']);
+  const mId = 'modelerr--work';
+  let r = await ca(mRepo, ['lane', mRepo, 'work', '--detach']);
+  chk('model-error lane starts detached', r.status === 0, `${r.status} ${r.stderr.slice(0, 200)}`);
+  r = await ca(mRepo, ['wait', mId, '--timeout', '30', '--quiet']);
+  const mstate = state(mRepo);
+  chk('ProviderModelNotFoundError fails the lane at once naming the model', r.status === 1 && mstate && mstate.result === 'failed' && /ProviderModelNotFoundError/.test(mstate.reason || '') && /custom\/nope/.test(mstate.reason || ''), `${r.status} ${JSON.stringify(mstate && { result: mstate.result, reason: mstate.reason })}`);
+  chk('a model configuration error is not retried (one worker prompt)', prompts(mRepo).length === 1, JSON.stringify(prompts(mRepo).map((p) => p.text.slice(0, 60))));
+  return list;
+}
+
+// ---------- summary parts and compaction messages never raise signals ----------
+async function scenSummary() {
+  const { list, chk } = makeChk();
+  const sRepo = makeRepo('summ', ['summary:Should I use SQLite or Postgres for storage?+compact:Can I commit this summary?+commit:1+wait:2000', 'ok']);
+  const sId = 'summ--work';
+  let r = await ca(sRepo, ['lane', sRepo, 'work', '--detach']);
+  chk('summary-parts lane starts detached', r.status === 0, `${r.status} ${r.stderr.slice(0, 200)}`);
+  r = await ca(sRepo, ['wait', sId, '--timeout', '60', '--quiet']);
+  if (r.status === 11) r = await ca(sRepo, ['wait', sId, '--timeout', '60', '--quiet']);
+  const sstate = state(sRepo);
+  chk('summary:true and compaction-mode text parts are not classified as worker signals', r.status === 0 && sstate && sstate.result === 'done' && !sstate.blocker, `${r.status} ${r.stdout.slice(0, 300)} ${JSON.stringify(sstate && sstate.blocker)}`);
+  chk('the summary-parts lane still committed its step', subjects(sRepo).some((x) => /^step 1\b/.test(x)), JSON.stringify(subjects(sRepo)));
+  return list;
+}
+
 // Every end-to-end scenario is independent (own repo, shared registry), so overlap them.
-const [decL, envL, dirL, repL, xfL, okL, openL, sdL, s4L, stL] = await pool(4, [
-  scenDecision, scenEnv, scenDirect, scenRepfail, scenExitfail, scenExitok, scenOpenreply, scenStepsdone, scenSteps4, scenStepsstuck,
+const [decL, envL, dirL, repL, xfL, okL, openL, sdL, s4L, stL, modL, sumL] = await pool(4, [
+  scenDecision, scenEnv, scenDirect, scenRepfail, scenExitfail, scenExitok, scenOpenreply, scenStepsdone, scenSteps4, scenStepsstuck, scenModel, scenSummary,
 ]);
 
 // ---------- pure: direct check invocation and repeated failures ----------
@@ -306,7 +335,7 @@ const stepsPure = []; {
   chk('pure steps: a revert subject that mentions "step N" does not complete the step', JSON.stringify(S.uncommittedSteps([{ n: 1 }, { n: 2 }, { n: 3 }], [{ subject: 'revert step 3' }])) === '[1,2,3]');
 }
 
-results.push(...decL, ...envL, ...directPure, ...dirL, ...repL, ...toolFailPure, ...xfL, ...okL, ...openL, ...stepsPure, ...sdL, ...s4L, ...stL);
+results.push(...decL, ...envL, ...directPure, ...dirL, ...repL, ...toolFailPure, ...xfL, ...okL, ...openL, ...stepsPure, ...sdL, ...s4L, ...stL, ...modL, ...sumL);
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;
