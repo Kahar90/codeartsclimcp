@@ -26,6 +26,8 @@ export function cmdDash(args) {
     req.on('error', () => fail(400));
   });
   const readBody = async (req) => { try { return { body: await readJson(req) }; } catch (e) { return { error: { error: e.statusCode === 413 ? 'request body too large' : 'invalid JSON body' }, code: e.statusCode || 400 }; } };
+  const plansJson = () => plansSnapshot().map(planView).sort((a, b) => (a.closed - b.closed) || (b.lastActivity - a.lastActivity));
+  const lanesJson = () => lanesSnapshot().map(laneView);
   const srv = http.createServer(async (req, res) => {
     setReqSnap({}); // one lanes()/plans() snapshot per request; rebuilt on the next poll
     const u = new URL(req.url, 'http://x');
@@ -52,7 +54,8 @@ export function cmdDash(args) {
         const files = ['dash.html', 'office.html', 'assets/workshop.js', 'assets/workshop.css'].map((f) => path.join(HERE, f));
         return json({ version: Math.max(0, ...files.map((f) => { try { return Math.round(fs.statSync(f).mtimeMs); } catch { return 0; } })) });
       }
-      if (u.pathname === '/api/lanes') return json(lanesSnapshot().map(laneView));
+      if (u.pathname === '/api/snapshot') return json({ plans: plansJson(), lanes: lanesJson() });
+      if (u.pathname === '/api/lanes') return json(lanesJson());
       if (u.pathname === '/api/overview') {
         // The office view in one call: attention buckets and lanes not finished over 3 days ago.
         const ls = lanesSnapshot().filter((l) => !l.s.result || now() - (l.s.finishedAt || 0) < 3 * 24 * 3600e3).map(laneView);
@@ -60,7 +63,7 @@ export function cmdDash(args) {
         for (const v of ls) counts[v.bucket] = (counts[v.bucket] || 0) + 1;
         return json({ counts, lanes: ls });
       }
-      if (u.pathname === '/api/plans') return json(plansSnapshot().map(planView).sort((a, b) => (a.closed - b.closed) || (b.lastActivity - a.lastActivity)));
+      if (u.pathname === '/api/plans') return json(plansJson());
       const pm = u.pathname.match(/^\/api\/plans\/(.+)\/remove$/);
       if (pm) {
         // Exact registered-plan id only (ids may carry ~ and .): decode the segment, never die().

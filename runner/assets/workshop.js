@@ -274,6 +274,19 @@
       .catch(function (e) { return { error: String(e && e.message || e) }; });
   }
 
+  let pendingSnapshot;
+  async function snapshot(fresh = false) {
+    // A control action needs a read that starts after its POST completed.
+    if (fresh && pendingSnapshot) await pendingSnapshot.catch(() => {});
+    return pendingSnapshot ??= fetch('/api/snapshot', { cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) throw new Error('snapshot ' + response.status);
+        const data = await response.json();
+        if (!Array.isArray(data.plans) || !Array.isArray(data.lanes)) throw new Error('bad snapshot');
+        return data;
+      }).finally(() => { pendingSnapshot = null; });
+  }
+
   // ---------- floating surfaces ----------
   // place(el, anchor, { side = 'bottom', align = 'start', gap = 8, margin = 8 }): keep a fixed element
   // next to its anchor, flipping sides when it will not fit and clamping inside the viewport with margin.
@@ -497,7 +510,7 @@
   }
 
   window.CAUI = { status: status, laneStatus: laneStatus, esc: esc, badge: badge, shortModel: function (m) { return String(m || '').replace(/^huaweicloud-maas\//, 'codearts/'); },
-    tokenTotal: tokenTotal, fmtTokens: fmtTokens, tokenDetail: tokenDetail, tokenSplit: tokenSplit, ACTIONS: ACTIONS, QUICK_STEERS: QUICK_STEERS, control: control,
+    tokenTotal: tokenTotal, fmtTokens: fmtTokens, tokenDetail: tokenDetail, tokenSplit: tokenSplit, ACTIONS: ACTIONS, QUICK_STEERS: QUICK_STEERS, control: control, snapshot: snapshot,
     place: place, track: track, toast: toast, copyText: copyText, update: initUpdate,
     fmtDur: fmtDur, timeCard: timeCard, timeRowsByPhase: timeRowsByPhase };
 })();
