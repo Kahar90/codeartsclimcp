@@ -7,6 +7,7 @@
 //      reject on a new out-of-scope file, insufficient without route C; legacy and fake rows are skipped.
 //   D. One fake-server bench run of route C on workload S: the brief gains the acceptance CHECK, the builder rule
 //      and the E2 line, the acceptance file is in the lane and the hidden suite is not, and the row is complete.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
