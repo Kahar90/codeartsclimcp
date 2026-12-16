@@ -37,11 +37,15 @@ export function checksByStep(brief, stepList) {
   return (n) => (n === null || n === last ? all : own.get(n) || []);
 }
 
-// "line 1", "lines 1 and 3", "lines 1, 2 and 4" for CHECK line indices (0-based in, 1-based out).
-const lineList = (idx) => {
-  const n = idx.map((i) => i + 1);
-  return n.length === 1 ? `line ${n[0]}` : `lines ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
-};
+// "line 1", "lines 1 and 3", "lines 1, 2 and 4" for 1-based CHECK line numbers.
+export const lineWords = (n) => (n.length === 1 ? `line ${n[0]}` : `lines ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`);
+const lineList = (idx) => lineWords(idx.map((i) => i + 1));
+
+// A step's own CHECK line can need a later step (a persistence assertion that needs a later limit). The
+// runner sends a failing step gate back once; if the same step fails again it commits the step with the
+// line carried to the final gate, which runs every line. Step 4d's builder instead built the later step
+// early: 44.2k fresh tokens for that step against 10.2k in base.
+export const carryHint = 'If a CHECK line cannot pass until a later step, say so in one line and end your turn: the runner then commits this step with that line carried to the final gate, which runs every CHECK line after the last step.';
 
 // Which CHECK lines gate each numbered step, for the first build prompt. Profiling (step 4e) showed a
 // builder told only "the runner runs that step's CHECK lines" spend four turns and about 23k tokens
@@ -60,7 +64,7 @@ function checkMap({ stepList, stepChecks, checkCount }) {
 // The CHECK lines the runner gates one step with under COMMIT: runner, in words the builder can act on.
 function stepGate({ step, lines, lastStep }) {
   if (step.n === lastStep) return `The runner checks step ${step.n} with every CHECK line.`;
-  if (lines.length) return `The runner checks step ${step.n} with CHECK ${lineList(lines)}; the other CHECK lines may still fail until their steps are done.`;
+  if (lines.length) return `The runner checks step ${step.n} with CHECK ${lineList(lines)}; the other CHECK lines may still fail until their steps are done. One of its lines that cannot pass until a later step is fine: say so in one line and end your turn, and if it still fails the runner commits the step with that line carried to the final gate.`;
   return `Step ${step.n} has no CHECK line of its own: when your turn ends with changes the runner commits it without running a check. Every CHECK line runs after step ${lastStep}, the last step, so a CHECK line that fails now is expected; do not try to make it pass yet.`;
 }
 
@@ -100,8 +104,8 @@ export function builderRules({ task, runnerCommit, handtest = 'on', step, stepLi
 
 export const stepSubject = (step) => `step ${step.n}: ${oneLine(step.text, 120)}`;
 
-export function nextStepPrompt({ subject, next, lines = [], lastStep, handtest = 'on' }) {
-  return `The runner committed the previous step as "${subject}". Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass. ${stepGate({ step: next, lines, lastStep })}${handtest === 'on' ? '' : ' ' + handtestRule({ handtest, runnerCommit: true, perStep: true, isLast: next.n === lastStep })}`;
+export function nextStepPrompt({ subject, next, lines = [], lastStep, handtest = 'on', carried = [] }) {
+  return `The runner committed the previous step as "${subject}"${carried.length ? ` with CHECK ${lineWords(carried)} still failing; the final gate runs it after the last step` : ''}. Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass. ${stepGate({ step: next, lines, lastStep })}${handtest === 'on' ? '' : ' ' + handtestRule({ handtest, runnerCommit: true, perStep: true, isLast: next.n === lastStep })}`;
 }
 
 // The ending of every runner message that asks the builder for more work: "commit" in the default

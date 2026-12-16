@@ -48,7 +48,10 @@ const userEdits = (repo) => { fs.writeFileSync(path.join(repo, 'notes.txt'), 'us
 const userEditsKept = (l) => fs.readFileSync(path.join(l.repo, 'notes.txt'), 'utf8') === 'user edit\n' && fs.readFileSync(path.join(l.repo, 'staged.txt'), 'utf8') === 'user staged edit\n'
   && /^ M notes\.txt$/m.test(l.dirty) && /^M  staged\.txt$/m.test(l.dirty) && !l.files.some((f) => /notes|staged/.test(f));
 const refusal = "fatal: Unable to create '.git/index.lock': Permission denied";
-const [one, two, none, red, unknown, redWorker, handOnly, preDirty, preDirtyFallback] = await pool(4, [
+// carry: step 1's own CHECK line needs step 2's page. It fails, gets one fix round, fails again, and the
+// runner commits step 1 anyway with that line carried; step 2 then passes every line.
+const briefCarry = `Goal: two pages.\n1. Write page1.html. Commit.\nCHECK: ${has('page2.html')}\n2. Write page2.html. Commit.\nCHECK: ${has('page1.html')}\nCOMMIT: runner\n`;
+const [one, two, none, red, unknown, redWorker, handOnly, preDirty, preDirtyFallback, carry] = await pool(4, [
   () => lane('one', { brief: brief1('COMMIT: runner\nHANDTEST: off\n'), script: ['write:page1.html=<p>1</p>'] }),
   () => lane('two', { brief: `${brief2}HANDTEST: batch\n`, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'] }),
   () => lane('none', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
@@ -58,6 +61,7 @@ const [one, two, none, red, unknown, redWorker, handOnly, preDirty, preDirtyFall
   () => lane('handonly', { brief: brief1('HANDTEST: off\n'), script: ['commit:1'] }),
   () => lane('predirty', { brief: brief2, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'], prep: userEdits }),
   () => lane('predirtyfallback', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'ok'], prep: userEdits, env: { FAKE_CHAIN_REPLY: refusal } }),
+  () => lane('carry', { brief: briefCarry, script: ['write:page1.html=<p>1</p>', 'ok', 'write:page2.html=<p>2</p>'], env: { MAX_FIXES: '2' } }),
 ]);
 const brief = (l) => `exit ${l.code} ${l.st?.result} ${String(l.st?.reason || '').slice(0, 120)} commits ${JSON.stringify(l.log.map((c) => c.subject))}`;
 
@@ -76,6 +80,17 @@ check('two steps: the first prompt names step 1\'s CHECK line, maps the steps an
 check('two steps: the next prompt says the last step is checked with every CHECK line', /The runner checks step 2 with every CHECK line/.test(two.prompts[1]?.text || ''), (two.prompts[1]?.text || '').slice(0, 400));
 check('HANDTEST: batch: step 1 defers the hand-test, the last step prompt carries the one-script batch, state records it', /Do not hand-test this step/.test(two.prompts[0]?.text || '') && !/ONE throwaway script/.test(two.prompts[0]?.text || '') && /ONE throwaway script/.test(two.prompts[1]?.text || '') && two.st?.modes?.handTest === 'batch', JSON.stringify(two.st?.modes));
 check('two steps: step 1 ran only its own CHECK line, step 2 every line', JSON.stringify((two.st?.runnerCommits || []).map((c) => c.checks)) === '[1,2]', JSON.stringify(two.st?.runnerCommits));
+
+// a step gate that fails twice: one fix round, then the runner commits the step with the line carried
+const carryFix = carry.prompts.filter((p) => /Runner check failed/.test(p.text));
+check('carry: the lane ends done with both steps committed by the runner', carry.code === 0 && carry.st?.result === 'done' && JSON.stringify(carry.log.map((c) => c.subject)) === JSON.stringify(['step 1: Write page1.html. Commit.', 'step 2: Write page2.html. Commit.']), brief(carry));
+check('carry: the failure went back once (one fix round), not twice', carryFix.length === 1 && carry.st?.fixes === 1, `sent ${carryFix.length} fixes ${carry.st?.fixes}`);
+check('carry: the fix prompt says a line that needs a later step is fine to leave', /cannot pass until a later step/.test(carryFix[0]?.text || ''), carryFix[0]?.text.slice(-400));
+check('carry: step 1\'s commit body names the CHECK line still failing and the final gate', /CHECK line 1 still failing/.test(carry.log[0]?.body || '') && /final gate/.test(carry.log[0]?.body || ''), carry.log[0]?.body);
+check('carry: state.carriedChecks records step 1, line 1', JSON.stringify((carry.st?.carriedChecks || []).map((c) => [c.step, c.lines])) === '[[1,[1]]]', JSON.stringify(carry.st?.carriedChecks));
+check('carry: the summary lists the carried check', /carried checks: step 1 line 1/.test(carry.summary), carry.summary.split('\n').slice(0, 8).join(' | '));
+check('carry: the next step prompt says step 1 was committed with line 1 still failing', /CHECK line 1 still failing/.test(carry.prompts.find((p) => /Now do step 2/.test(p.text))?.text || ''), carry.prompts.find((p) => /Now do step 2/.test(p.text))?.text.slice(0, 400));
+check('carry never applies to the last step: a red single-step lane still commits nothing', red.log.length === 0 && !(red.st?.carriedChecks || []).length, JSON.stringify(red.st?.carriedChecks));
 
 // no line: the worker-commit path is unchanged
 check('no COMMIT line: the worker commits, the runner does not', none.code === 0 && none.st?.result === 'done' && !none.st?.runnerCommits && none.log.length === 1 && !/committed by the runner/.test(none.log[0].body), brief(none));

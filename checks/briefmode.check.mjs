@@ -27,6 +27,7 @@ check('worker commit: no runner-commit wording', !/COMMIT: runner is set/.test(w
 
 const next2 = nextStepPrompt({ subject: 'step 1: Scaffold', next: stepList[1], lines: stepChecks(2), lastStep: 3 });
 check('next step prompt names the step\'s own CHECK line', /step 2 with CHECK line 1\b/.test(next2), next2);
+check('a step with its own CHECK line: one that needs a later step is fine, say so in one line and end the turn', /cannot pass until a later step is fine: say so in one line and end your turn/.test(next2), next2);
 const next3 = nextStepPrompt({ subject: 'step 2: Add the parser.', next: stepList[2], lines: stepChecks(3), lastStep: 3 });
 check('next step prompt for the last step says every CHECK line', /step 3 with every CHECK line/.test(next3), next3);
 

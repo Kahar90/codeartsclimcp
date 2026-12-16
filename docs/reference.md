@@ -101,7 +101,10 @@ worker commits each step and may test by hand.
   (COMMIT: runner)", then sends the next step with a note that the previous one is committed. A `CHECK`
   line belongs to the numbered step above it, and the last step runs every `CHECK` line, so lines after
   the step list gate the last step. A step with no `CHECK` line of its own commits on a dirty tree alone.
-  A failing `CHECK` commits nothing and is a normal fix round (`MAX_FIXES`). After the last step, fixes
+  A failing `CHECK` commits nothing and is a normal fix round (`MAX_FIXES`). A step before the last whose
+  own lines fail again after that fix round is committed anyway, with the body naming the lines still
+  failing; they are carried to the final gate, `state.carriedChecks` lists them (`{ step, lines, head }`)
+  and the summary has a `carried checks:` line. The last step is never carried. After the last step, fixes
   are committed as `fix: make the checks pass` or `fix: review findings`. The final gate still runs every
   `CHECK` line and reuses the runner's green runs on identical content. If the runner cannot prove the
   git state (status or HEAD unreadable, staging or commit fails, the tree stays dirty), it commits

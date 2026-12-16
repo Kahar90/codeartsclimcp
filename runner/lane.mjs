@@ -8,7 +8,7 @@ import { authProblem } from './authsignal.mjs';
 import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
-import { briefModes, builderRules, checksByStep, commitAsk, nextStepPrompt, stepSubject } from './briefmode.mjs';
+import { briefModes, builderRules, carryHint, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
 import { classifyError, recordRetry, retryFor } from './errclass.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
@@ -1381,11 +1381,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       const reused = !!(res.value && res.value.reused);
       const tail = out.trim().split(/\r?\n/).slice(-40).join('\n');
       S.gates.push({ at: res.started, gate: c, ok: code === 0, code, kind, ms, ...(reused ? { reused: true } : {}) }); save(true);
-      if (kind === 'infra') { L(`== gate check could not run (exit ${code}, ${dur(ms)})`); block('| ', tail); bad.push({ infra: true, what: c, code, message: `Runner check could not run: \`${c}\` exited ${code}. This is the machine, not your work (missing tool, sandbox or timeout), so there is nothing to fix in the code. Last output:\n\`\`\`\n${tail}\n\`\`\`` }); continue; }
-      if (kind === 'fail') { L(`== gate check FAIL (exit ${code}, ${dur(ms)})`); block('| ', tail); bad.push({ what: c, code, message: `Runner check failed: \`${c}\` exited ${code}. Last output:\n\`\`\`\n${tail}\n\`\`\`\nFind the cause, fix it, rerun the check in the foreground with a timeout, and ${commitAsk(RUNNER_COMMIT)}. Never sleep-poll a background job (\`sleep N; cat log\`): every idle turn replays the whole context.` + CHECK_HELP }); continue; }
+      if (kind === 'infra') { L(`== gate check could not run (exit ${code}, ${dur(ms)})`); block('| ', tail); bad.push({ infra: true, n: idx[res.index] + 1, what: c, code, message: `Runner check could not run: \`${c}\` exited ${code}. This is the machine, not your work (missing tool, sandbox or timeout), so there is nothing to fix in the code. Last output:\n\`\`\`\n${tail}\n\`\`\`` }); continue; }
+      if (kind === 'fail') { L(`== gate check FAIL (exit ${code}, ${dur(ms)})`); block('| ', tail); bad.push({ n: idx[res.index] + 1, what: c, code, message: `Runner check failed: \`${c}\` exited ${code}. Last output:\n\`\`\`\n${tail}\n\`\`\`\nFind the cause, fix it, rerun the check in the foreground with a timeout, and ${commitAsk(RUNNER_COMMIT)}. Never sleep-poll a background job (\`sleep N; cat log\`): every idle turn replays the whole context.` + CHECK_HELP }); continue; }
       L(`== gate check ok (${dur(ms)})`);
     }
-    if (bad.length) return { ok: false, ...bad[0] };
+    if (bad.length) return { ok: false, ...bad[0], failedLines: bad.filter((b) => !b.infra).map((b) => b.n) };
     if (record && fpStart && contentFingerprint() === fpStart) {
       const head = parseHead(gitRun(repo, 'rev-parse', 'HEAD'));
       results.forEach((res, j) => { if (res && res.value && res.value.kind === 'pass' && !res.value.reused) S.workerChecks.push({ n: idx[j] + 1, cmd: res.value.cmd, code: 0, ms: res.value.ms, at: now(), head, clean: false, fp: fpStart, runner: true }); });
@@ -1395,8 +1395,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   }
   // COMMIT: runner, at the end of a builder turn. With a dirty tree it runs the current step's CHECK
   // lines (every line once all steps are committed) and commits "step N: <title>" (or the pending fix
-  // subject) when they pass. Returns { committed, subject, next } after a commit, { fail } for a failing
-  // or unrunnable CHECK (no commit), or {} to go on with the ordinary gates. Any git state it cannot prove
+  // subject) when they pass. Returns { committed, subject, next, carried } after a commit, { fail,
+  // carryable } for a failing or unrunnable CHECK (no commit), or {} to go on with the ordinary gates.
+  // A step before the last whose own lines fail a second time (one fix round already sent) is committed
+  // anyway with those lines carried (S.carriedChecks): a line can need a later step, and the final gate
+  // still runs every CHECK line before the lane can end done. Any git state it cannot prove
   // turns runner commits off for the rest of the lane and logs why: the ordinary path (the worker commits)
   // takes over, and the git clean gate decides an unknown status exactly as before.
   async function runnerCommitTurn() {
@@ -1412,11 +1415,24 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     const lines = step && stepCount > 0 ? stepChecks(step.n) : stepChecks(null);
     phase('gate', `runner commit: checks for ${step ? `step ${step.n}` : 'the fix'}`);
     L(`== runner commit: ${dr.paths.length} changed path${dr.paths.length === 1 ? '' : 's'}; ${lines.length} CHECK line${lines.length === 1 ? '' : 's'} for ${step ? `step ${step.n}` : 'the fix'}`);
-    if (lines.length) { const g = await runChecks(lines, { record: true }); if (!g.ok) return { fail: g }; }
+    const carryable = !!step && stepCount > 1 && step.n !== stepList[stepCount - 1].n;
+    let carried = [];
+    if (lines.length) {
+      const g = await runChecks(lines, { record: true });
+      if (!g.ok) {
+        let fails = 0;
+        if (carryable && !g.infra) { S.stepGateFails ||= {}; fails = S.stepGateFails[step.n] = (S.stepGateFails[step.n] || 0) + 1; }
+        if (fails < 2) { save(true); return { fail: g, carryable: carryable && !g.infra }; }
+        carried = g.failedLines.length ? g.failedLines : [checks.indexOf(g.what) + 1];
+        L(`== runner commit: step ${step.n} gate failed again after a fix round; committing it with CHECK ${lineWords(carried)} carried to the final gate`);
+      }
+    }
     const after = readDirty();
     if (after.paths === null) return off(statusUnknownReason(after.res));
     if (!after.paths.length) return {};
-    const cm = commitSpecs(after.specs, subject, `committed by the runner (COMMIT: runner) after ${lines.length ? `${lines.length} CHECK line${lines.length === 1 ? '' : 's'} passed` : 'the turn ended with no CHECK line for this step'}`);
+    const cm = commitSpecs(after.specs, subject, carried.length
+      ? `committed by the runner (COMMIT: runner) with CHECK ${lineWords(carried)} still failing after a fix round: carried to the final gate, which runs every CHECK line`
+      : `committed by the runner (COMMIT: runner) after ${lines.length ? `${lines.length} CHECK line${lines.length === 1 ? '' : 's'} passed` : 'the turn ended with no CHECK line for this step'}`);
     if (!cm.ok) return off(cm.why);
     const nhRes = gitRun(repo, 'rev-parse', 'HEAD'); const nh = parseHead(nhRes);
     if (!nh || nh === head) return off(nh ? 'commit did not move HEAD' : headUnknownReason(nhRes, 'HEAD'));
@@ -1424,11 +1440,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (still.paths === null) return off(statusUnknownReason(still.res));
     if (still.paths.length) return off(`the tree is still dirty after the runner's commit: ${still.paths.slice(0, 5).join(', ')}`);
     syncCommits();
-    (S.runnerCommits ||= []).push({ at: now(), subject, head: nh.slice(0, 12), checks: lines.length }); save(true);
-    say(`runner committed "${subject}"`);
+    (S.runnerCommits ||= []).push({ at: now(), subject, head: nh.slice(0, 12), checks: lines.length, ...(carried.length ? { carried } : {}) });
+    if (carried.length) (S.carriedChecks ||= []).push({ at: now(), step: step.n, lines: carried, head: nh.slice(0, 12) });
+    save(true);
+    say(`runner committed "${subject}"${carried.length ? ` with CHECK ${lineWords(carried)} carried to the final gate` : ''}`);
     const rest = uncommittedSteps(S.stepList, S.commitLog);
     const next = step && stepCount > 1 ? stepList.find((x) => x.n === rest[0]) : null;
-    return { committed: true, subject, next };
+    return { committed: true, subject, next, carried };
   }
   // The final review runs while the CHECK lines run. It may use drive() because no builder turn runs
   // during the gates. A stale review (a CHECK failed) is aborted and discarded; the next passing gate
@@ -2027,10 +2045,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
             if (S.fixes >= CFG.fixes) { reason = `checks failing after ${CFG.fixes} fix rounds: ${g.what} (exit ${g.code})`; forcedResult = 'checks failing'; exitCode = 1; break; }
             S.fixes++;
             say(`check failed before the runner commit (${g.what}); fix round ${S.fixes}/${CFG.fixes}`);
-            phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
+            phase('fix', `fix round ${S.fixes}`); await send(sid, g.message + (rc.carryable ? `\n${carryHint}` : ''), buildModel);
             continue;
           }
-          if (rc.next) { phase('build', `step ${rc.next.n}`); await send(sid, nextStepPrompt({ subject: rc.subject, next: rc.next, lines: stepChecks(rc.next.n), lastStep: stepList[stepCount - 1].n, handtest: HANDTEST }) + CHECK_HELP, buildModel); continue; }
+          if (rc.next) { phase('build', `step ${rc.next.n}`); await send(sid, nextStepPrompt({ subject: rc.subject, next: rc.next, lines: stepChecks(rc.next.n), lastStep: stepList[stepCount - 1].n, handtest: HANDTEST, carried: rc.carried }) + CHECK_HELP, buildModel); continue; }
         }
         phase('gate', 'running gates');
         // The git clean part runs first: a wrong tree ends the loop before any model call, and once it
@@ -2197,6 +2215,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     ...(PRE_DIRTY.size ? [`already dirty before the lane (ignored): ${[...PRE_DIRTY.keys()].slice(0, 8).join(', ')}`] : []),
     `gates: ${S.gates.length ? S.gates.map((g) => `${g.gate} ${g.ok ? 'ok' : 'FAIL'}`).join(' | ') : '(none ran)'} | fix rounds ${S.fixes}`,
     `worker checks: ${workerRuns.length} runs (${wcGreen} green), gate reused: ${gateReused ? 'yes' : 'no'}`,
+    ...((S.carriedChecks || []).length ? [`carried checks: ${S.carriedChecks.map((c) => `step ${c.step} ${lineWords(c.lines)}`).join('; ')} (still failing at their step gate; the final gate runs every CHECK line)`] : []),
     ...(S.reviewRounds.length ? [`review rounds: ${S.reviewRounds.length} (${S.reviewRounds.map((x) => x.verdict).join(' -> ')})`] : []),
     `step reviews: ${STEP_REVIEW ? `${S.stepReviews.length} (ok ${S.stepReviews.filter((x) => x.verdict === 'ok').length}, fix ${S.stepReviews.filter((x) => x.verdict === 'fix').length}, other ${S.stepReviews.filter((x) => x.verdict !== 'ok' && x.verdict !== 'fix').length})` : 'off'}`,
     `interruptions: ${S.interruptions.length ? S.interruptions.map((x) => `${x.phase}/${x.kind}: ${x.what}`).join('; ') : 'none'}${S.queuedMs ? ` (queued ${dur(S.queuedMs)} for a model slot)` : ''}`,
