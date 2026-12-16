@@ -8,7 +8,7 @@ import { authProblem } from './authsignal.mjs';
 import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, health, hhmmss, killTree, laneId, lanes, now, oneLine, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
-import { classifyError } from './errclass.mjs';
+import { classifyError, recordRetry, retryFor } from './errclass.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
 import { laneModelIssue } from './modelcheck.mjs';
@@ -210,7 +210,7 @@ export async function runLane(repoArg, task, opts = {}) {
     tokens: emptyTokens(), tokensBy: { build: emptyTokens(), review: emptyTokens(), other: emptyTokens() }, tokensByModel: {},
     commits: 0, steps: stepCount, checks,
     interruptions: [], steers: [], permissions: [], gates: [], errors: [], outside: [], anomalies: [], verdict: null, result: null, exitCode: null,
-    stepReviews: [], stepReviewContinues: 0, workerChecks: [], reviewRounds: [], questions: [], blocker: null, blockerClearedAt: 0, lastCommitAt: 0, commitsSeen: 0, stepSeen: 0, noCommitAckAt: 0, briefWarnings,
+    stepReviews: [], stepReviewContinues: 0, workerChecks: [], reviewRounds: [], questions: [], blocker: null, blockerClearedAt: 0, lastCommitAt: 0, commitsSeen: 0, stepSeen: 0, noCommitAckAt: 0, briefWarnings, steerError: null,
   };
   if (resumed) {
     const runs = [...(resumed.runs || []), { startedAt: resumed.runStartedAt || resumed.startedAt, finishedAt: resumed.finishedAt, result: resultOf(resumed), reason: resumed.reason || '' }];
@@ -318,8 +318,9 @@ export async function runLane(repoArg, task, opts = {}) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { S.result = S.result || 'killed'; S.activity = `killed by ${sig}`; save(true); cleanup(); process.exit(130); });
 
   // ---- event tracking ----
-  const sess = {}; // sid -> { busy, sawBusy, lastAct, tools: Map, error, aborting }
-  const sx = (sid) => (sess[sid] ||= { busy: false, sawBusy: false, lastAct: now(), tools: new Map(), error: null, aborting: false });
+  const sess = {}; // sid -> { busy, sawBusy, lastAct, turn, tools: Map, error, aborting }
+  const sx = (sid) => (sess[sid] ||= { busy: false, sawBusy: false, lastAct: now(), turn: 0, tools: new Map(), error: null, aborting: false });
+  const retryLedger = {}; // sid -> { turn, at, message }: the newest retry that session reported
   const builderSessions = new Set(); // every session that ran the brief (build or fix): tokens bill as build
   const reviewSessions = new Set();  // the final review plus every step review: tokens bill as review
   const countedSteps = new Set();    // step-finish part ids already billed (a reconnect replays events)
@@ -389,7 +390,7 @@ export async function runLane(repoArg, task, opts = {}) {
         if (!sid) break; const s = sx(sid); const st = pr.status?.type;
         if (st === 'busy' || st === 'retry') { s.busy = true; s.sawBusy = true; }
         if (st === 'idle') s.busy = false;
-        if (st === 'retry') { const msg = `model service retry ${pr.status.attempt ?? ''}: ${oneLine(pr.status.message, 160)}`; L(`  ! ${msg}`); S.activity = msg; S.lastRetry = { at: now(), message: oneLine(pr.status.message, 200) }; }
+        if (st === 'retry') { const msg = `model service retry ${pr.status.attempt ?? ''}: ${oneLine(pr.status.message, 160)}`; L(`  ! ${msg}`); S.activity = msg; recordRetry(retryLedger, { sid, turn: sx(sid).turn, at: now(), message: oneLine(pr.status.message, 200) }); }
         if (sid === S.activeSession) S.busy = s.busy;
         break;
       }
@@ -534,7 +535,7 @@ export async function runLane(repoArg, task, opts = {}) {
   const newSession = async (title) => (await server.api('POST', '/session', { title })).id;
   const send = async (sid, text, model, agent) => {
     if (model) sessionModel.set(sid, model);
-    sent.add(text.trim()); const s = sx(sid); s.error = null; s.sawBusy = false; s.lastAct = now(); s.sentAt = now();
+    sent.add(text.trim()); const s = sx(sid); s.error = null; s.sawBusy = false; s.lastAct = now(); s.sentAt = now(); s.turn = (s.turn || 0) + 1;
     S.activeSession = sid; S.busy = true;
     S.turnStartAt = now(); S.lastToolAt = 0; S.lastTextAt = 0;
     await server.api('POST', `/session/${sid}/prompt_async`, { model: splitModel(model), ...(agent ? { agent } : {}), parts: [{ type: 'text', text }] });
@@ -564,22 +565,46 @@ export async function runLane(repoArg, task, opts = {}) {
     let files = []; try { files = fs.readdirSync(path.join(dir, 'inbox')).filter((f) => f.endsWith('.txt')).sort(); } catch {}
     // A step-review finding is for the builder only: leave it for the builder, never steer a review session.
     if (!builderSessions.has(sid)) files = files.filter((f) => !/stepreview/i.test(f));
+    let delivered = 0;
     for (const f of files) {
-      const fp = path.join(dir, 'inbox', f); let text = ''; try { text = fs.readFileSync(fp, 'utf8').trim(); fs.rmSync(fp); } catch { continue; }
-      if (!text) continue;
+      const fp = path.join(dir, 'inbox', f); let text = ''; try { text = fs.readFileSync(fp, 'utf8').trim(); } catch { continue; }
+      if (!text) { try { fs.rmSync(fp, { force: true }); } catch {} continue; }
       const by = /stepreview/i.test(f) ? 'step review' : /question|sleep|helper|nudge/i.test(f) ? 'runner notice' : 'ca steer';
       if (by === 'step review') lastPumpHadStepReview = true;
-      // A lead steer queued after the blocker clears it: the person answered the worker's question.
+      // Decide which blocker this steer answers BEFORE sending: a lead steer queued after the blocker
+      // (its timestamp newer than the blocker) cleared it. Remember the exact blocker so a newer one
+      // raised while the delivery is in flight stays open.
+      let answers = null;
       if (S.blocker && by === 'ca steer') {
         const at = Number((f.match(/^(\d+)/) || [])[1]) || 0;
-        // A steer answers the blocker; a steered wrapper stall stays muted for that same request.
-        if (at > S.blocker.at) { if (S.blocker.kind === 'check-wrapper' && S.blocker.key) S.wrapperMuteKey = S.blocker.key; clearBlocker('steer delivered'); }
+        if (at > S.blocker.at) answers = S.blocker;
       }
+      // Send first: the file, the answered blocker and the failure stay put until prompt_async accepts
+      // it, so a lead steer is never lost before the server takes it. A rejection keeps everything and
+      // stops pumping this tick; the next tick tries the same file again.
+      try {
+        await send(sid, `Message from the lead (steering, applies on top of the brief): ${text}`, curModel, curAgent);
+      } catch (err) {
+        const error = oneLine((err && err.message) || String(err), 300);
+        S.steerError = { at: now(), file: f, error };
+        S.activity = `steer not delivered: ${error}`;
+        save(true);
+        L(`  ! steer not delivered (${f}): ${error}`);
+        break;
+      }
+      // Accepted: delete the file, record the steer and clear only the blocker this steer answered, so a
+      // blocker raised during the delivery stays open.
+      try { fs.rmSync(fp, { force: true }); } catch {}
+      if (answers && S.blocker && S.blocker.at === answers.at) {
+        if (answers.kind === 'check-wrapper' && answers.key) S.wrapperMuteKey = answers.key;
+        clearBlocker('steer delivered');
+      }
+      S.steerError = null;
       L('>> steer:'); block('» ', text); S.steers.push({ at: now(), by, phase: S.phase, text: oneLine(text, 500) });
       process.stdout.write(`[${task} ${hhmmss()}] steer received: ${oneLine(text, 100)}\n`);
-      await send(sid, `Message from the lead (steering, applies on top of the brief): ${text}`, curModel, curAgent);
+      delivered++;
     }
-    return files.length;
+    return delivered;
   };
   const inboxStepReviewFiles = () => { try { return fs.readdirSync(path.join(dir, 'inbox')).filter((f) => f.endsWith('.txt') && /stepreview/i.test(f)); } catch { return []; } };
 
@@ -895,7 +920,7 @@ export async function runLane(repoArg, task, opts = {}) {
         if (label === 'build' || label === 'fix') S.buildSession = sid;
         continue;
       }
-      const rawCls = o.kind === 'error' ? classifyError(o.error, { lastRetry: S.lastRetry, now: now() }) : o.kind;
+      const rawCls = o.kind === 'error' ? classifyError(o.error, { lastRetry: retryFor(retryLedger, sid, sx(sid).turn), now: now() }) : o.kind;
       const what = o.kind === 'error' ? `${o.error.name || 'error'}: ${oneLine(o.error.data?.message || o.error.message || '', 200)}` : (o.what || o.kind);
       // The transport itself is down (DNS, connect, reset, unreachable, fetch failed): wait for the
       // network instead of spending a retry. Auth problems are handled separately below.
@@ -940,7 +965,7 @@ export async function runLane(repoArg, task, opts = {}) {
       if (cls === 'rate' && rateWaited < CFG.rateWait) {
         rateHits++; const wait = Math.min(300, CFG.rateBackoff * 2 ** (rateHits - 1)) + Math.floor(Math.random() * Math.min(30, CFG.rateBackoff)); rateWaited += wait;
         say(`rate limited (${what}); waiting ${wait}s before resuming (${Math.round(rateWaited / 60)} of ${Math.round(CFG.rateWait / 60)} min rate budget)`);
-        S.lastRetry = null; phase('backoff');
+        delete retryLedger[sid]; phase('backoff');
         if (!(await waitInterruptible(wait, 'rate limited, waiting'))) return { ok: false, sid, reason: 'stopped' };
         phase(label, 'resuming after rate limit');
         const rk = pendingKick; pendingKick = null; // a kick during the wait only ends the wait early

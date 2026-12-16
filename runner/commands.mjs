@@ -78,7 +78,7 @@ export function statusRow(l) {
   const s = l.s; const pg = stepProgress(s); const sm = path.join(l.dir, 'summary.md');
   return { ...laneRow(l), id: l.id, task: l.task, repo: l.repo, result: s.result || '', reason: s.reason || '', status: laneStatusOf(l),
     progress: { done: pg.done, total: pg.total, current: pg.current }, tokens: withTotal(s.tokens), tokensFresh: freshTokens(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s),
-    blocked: s.blocker || null, summaryPath: fs.existsSync(sm) ? sm : null, dashUrl: dashUrl() };
+    blocked: s.blocker || null, steerError: s.steerError || null, summaryPath: fs.existsSync(sm) ? sm : null, dashUrl: dashUrl() };
 }
 // cacheWrite bills into the totals but is not modeled by tokens.mjs (kept read-only): carry it here.
 export const tokTotal = (t) => (!t ? 0 : (t.input || 0) + (t.output || 0) + (t.reasoning || 0) + (t.cacheRead || 0) + (t.cacheWrite || 0));
