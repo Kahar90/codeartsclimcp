@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PLANS, REG, die, ensureDash, fmtDur, laneAlive, laneId, laneIndex, laneSeen, lanes, now, oneLine, pickOne, planClosed, plans, projectOf, readJSON, readJSONCached, resultOf, stepProgress, writeAtomic } from './common.mjs';
-import { GLYPHS, laneActions } from './controls.mjs';
-import { bucketFor, kindOf, laneHealthOf, laneRow, laneStatusOf, modelRow, removePlan, sumTok, tokTotal, tokensByModelView, tokensByView } from './commands.mjs';
+import { PLANS, REG, die, ensureDash, fmtDur, laneAlive, laneId, laneIndex, laneSeen, now, oneLine, pickOne, planClosed, plans, plansSnapshot, projectOf, readJSON, readJSONCached, resultOf, stepProgress, withRegistrySnapshot, writeAtomic } from './common.mjs';
+import { GLYPHS } from './controls.mjs';
+import { classifyLane, kindOf, laneRow, laneStatusOf, modelRow, removePlan, sumTok, tokTotal, tokensByModelView, tokensByView } from './commands.mjs';
 import { sumTokens, withTotal } from './tokens.mjs';
 
 // ---------- the lead's plan (written by Claude, shown on the dashboard) ----------
@@ -191,10 +191,11 @@ const findPlan = (q) => {
   if (r.matches) die(`ambiguous plan "${q}": matches ${r.matches.join(', ')}; use the full id`, 2);
   return r.hit;
 };
+export function planViews() { return withRegistrySnapshot(() => plansSnapshot().map(planView)); }
 export async function cmdPlan(args) {
   const sub = args[0];
   if (sub === 'list' || sub === 'ls') {
-    const all = plans().map(planView);
+    const all = planViews();
     if (args.includes('--json')) return console.log(JSON.stringify(all, null, 2));
     if (!all.length) return console.log('no plan registered (ca plan <repo>/tasks/plan.json)');
     for (const p of all) console.log(`${p.id.padEnd(24)} ${p.state.padEnd(10)} ${p.title}  (${p.summary})  time ${fmtDur(p.time && p.time.totalMs)}`);
@@ -359,13 +360,13 @@ function laneTime(s, isAlive) {
 }
 export function laneView(l) {
   const s = l.s; const pg = stepProgress(s);
-  const isAlive = laneAlive(l); const h = laneHealthOf(l);
-  const { actions, suggest, why } = laneActions({ s, alive: isAlive, health: h, canResume: fs.existsSync(l.repo) && fs.existsSync(path.join(l.repo, 'tasks', `${l.task}.md`)) });
-  const { bucket, reason: bucketWhy, handled } = bucketFor(l);
+  const isAlive = laneAlive(l);
+  const c = classifyLane(l);
+  const { actions, suggest, why, bucket, handled } = c;
   return { ...laneRow(l), id: l.id, task: l.task, repo: l.repo, tokens: withTotal(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s), tools: s.tools || [], models: s.models, session: s.activeSession,
     reason: s.reason || '', running: !s.result && isAlive, result: resultOf(s) || '', runs: (s.runs || []).length + 1, progress: { done: pg.done, total: pg.total, current: pg.current },
     startedAt: s.startedAt, finishedAt: s.finishedAt || null, fixes: s.fixes || 0, time: laneTime(s, isAlive),
-    actions, suggest, why, bucket, bucketWhy, status: laneStatusOf(l), project: projectOf(l.repo), kind: kindOf(l), seen: laneSeen(l.id, s.finishedAt), handled: !!handled, blocked: s.blocker || null, ...(handled ? { suggest: '', why: '' } : {}) };
+    actions, suggest, why, bucket, bucketWhy: c.bucketReason, status: laneStatusOf(l), project: projectOf(l.repo), kind: kindOf(l), seen: laneSeen(l.id, s.finishedAt), handled, blocked: s.blocker || null, ...(handled ? { suggest: '', why: '' } : {}) };
 }
 // A finished lane whose state folder is gone (worktree merged and removed): rebuild its state from the summary
 // that `ca lane ... > tasks/<task>.lane.log` left in the main repo. Returns null when the log has no result.

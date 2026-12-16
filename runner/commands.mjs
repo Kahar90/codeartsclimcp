@@ -3,54 +3,53 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { CA_ENTRY, EXE, HERE, PLANS, REG, ackNote, alive, caEnv, compact, controlTarget, dashUrl, die, dur, findLane, health, killTree, laneAlive, laneId, laneIndex, laneMemoFor, laneSeen, lanes, now, oneLine, planClosed, plans, plansSnapshot, readAcks, readJSON, readJSONCached, resultOf, setAck, sleep, stepProgress, writeAcks } from './common.mjs';
+import { CA_ENTRY, EXE, HERE, PLANS, REG, ackNote, alive, caEnv, compact, controlTarget, dashUrl, die, dur, findLane, health, killTree, laneAlive, laneId, laneIndex, laneMemoFor, laneSeen, lanes, lanesSnapshot, now, oneLine, planClosed, plans, plansSnapshot, readAcks, readJSON, readJSONCached, resultOf, setAck, sleep, stepProgress, withRegistrySnapshot, writeAcks } from './common.mjs';
 import { laneActions, laneKind } from './controls.mjs';
 import { classify, finishLaneFile } from './lanestate.mjs';
 import { tokenTotal, withTotal } from './tokens.mjs';
 
 // ---------- control commands ----------
 export function laneHealthOf(l) { const m = laneMemoFor(l); if (m.health === undefined) m.health = health(l.s); return m.health; }
-// A lane can be resumed only while its repo folder and brief still exist; cached with the classify pass
-// so a poll stats each lane once. Mirrors the canResume laneView passes to laneActions.
+// A lane can be resumed only while its repo folder and brief still exist; cached with the classify pass.
 function laneCanResume(l) {
   const m = laneMemoFor(l);
   if (m.canResume === undefined) m.canResume = fs.existsSync(l.repo) && fs.existsSync(path.join(l.repo, 'tasks', `${l.task}.md`));
   return m.canResume;
 }
-// The one classify pass for a lane, memoized on the lane object so a poll reuses it across laneRow,
-// laneStatusOf and bucketFor. The handled (ack) and closed-plan overlays are computed here and handed
-// to classify; nothing is read by classify itself.
-function classifyLane(l, s = l.s) {
+// The one classify pass for a lane, memoized on the lane object across laneRow, laneStatusOf,
+// bucketFor and laneView; the handled (ack) and closed-plan overlays are computed here.
+export function classifyLane(l, s = l.s) {
   const m = laneMemoFor(l);
   if (s === l.s && m.classified) return m.classified;
   const handled = !!(s.result && laneSeen(l.id, s.finishedAt));
   const closed = !!s.result && closedPlanLanes().has(l.id);
   const c = classify({ s, alive: laneAlive(l), health: s === l.s ? laneHealthOf(l) : health(s), handled, note: handled ? ackNote(l.id) : '', closed, progress: stepProgress(s), canResume: laneCanResume(l) });
-  if (s === l.s) m.classified = c;
-  return c;
+  const out = { ...c, handled, closed };
+  if (s === l.s) m.classified = out;
+  return out;
 }
 export function bucketFor(l) {
   const m = laneMemoFor(l); if (m.bucket) return m.bucket;
-  const s = l.s; const c = classifyLane(l);
-  const out = { bucket: c.bucket, reason: c.bucketReason, handled: !!(s.result && laneSeen(l.id, s.finishedAt)) };
+  const c = classifyLane(l);
+  const out = { bucket: c.bucket, reason: c.bucketReason, handled: c.handled };
   m.bucket = out; return out;
 }
 export function bucketOf(l) { return bucketFor(l).bucket; }
-// Lane ids that belong to a closed plan: their ended lanes need nothing from the human. Cached by the
-// registered plans' ids and mtimes, so a poll over many lanes reads the plan files once.
-let closedLanes = { key: null, ids: new Set() };
+// Lane ids that belong to a closed plan: their ended lanes need nothing from the human. Cached per
+// plans snapshot array, so a poll reads the plan files once and each command reads fresh.
+const closedPlanCache = new WeakMap();
 export function closedPlanLanes() {
   const rs = plansSnapshot();
-  const key = rs.map((r) => `${r.id}:${r.mtime}`).join('|');
-  if (closedLanes.key === key) return closedLanes.ids;
-  const ids = new Set();
+  let ids = closedPlanCache.get(rs);
+  if (ids) return ids;
+  ids = new Set();
   for (const r of rs) {
     const p = r.plan || readJSONCached(r.file) || {};
     if (!planClosed(p)) continue;
     const base = path.resolve(path.dirname(r.file), '..', p.repo || '.');
     for (const pl of p.lanes || []) { if (!pl || pl.removed) continue; ids.add(laneId(path.resolve(base, pl.repo || '.'), pl.task)); }
   }
-  closedLanes = { key, ids };
+  closedPlanCache.set(rs, ids);
   return ids;
 }
 // The one status a person sees for this lane, shown the same way in the CLI, MCP and both views.
@@ -134,13 +133,18 @@ export async function updateNotice(args) {
     }
   } catch {}
 }
+export function statusRows(args = []) {
+  return withRegistrySnapshot(() => {
+    // Control room order: what needs a human first (attention), then running, done, ended.
+    const rank = { attention: 0, running: 1, done: 2, ended: 3 };
+    const all = lanesSnapshot().filter((l) => args.includes('--all') || !l.s.result || now() - (l.s.finishedAt || 0) < 24 * 3600e3);
+    const rows = all.map(args.includes('--json') ? statusRow : laneRow);
+    return rows.sort((a, b) => (rank[a.bucket] ?? 9) - (rank[b.bucket] ?? 9));
+  });
+}
 export function cmdStatus(args) {
-  // Control room order: what needs a human first (attention), then running, done, ended.
-  const rank = { attention: 0, running: 1, done: 2, ended: 3 };
-  const all = lanes().filter((l) => args.includes('--all') || !l.s.result || now() - (l.s.finishedAt || 0) < 24 * 3600e3);
-  const ls = all.map((l) => ({ l, b: bucketOf(l) })).sort((a, b) => (rank[a.b] ?? 9) - (rank[b.b] ?? 9)).map((x) => x.l);
-  if (args.includes('--json')) { console.log(JSON.stringify(ls.map(statusRow), null, 2)); return; }
-  const rows = ls.map(laneRow);
+  const rows = statusRows(args);
+  if (args.includes('--json')) { console.log(JSON.stringify(rows, null, 2)); return; }
   if (!rows.length) { console.log('no lanes (ca status --all for older ones)'); return; }
   printRows(rows);
 }
