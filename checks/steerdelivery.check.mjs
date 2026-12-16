@@ -3,7 +3,8 @@
 // state.steerError and the ca status --json row, and is retried. A blocker newer than the steer survives its
 // delivery. A model-service retry counts only for the session and turn it came from: a step reviewer's 429
 // retry must not turn a builder abort into a rate limit. End to end against the fake CodeArts server, plus
-// the pure retry ledger in runner/errclass.mjs on a fake clock.
+// the pure retry ledger in runner/errclass.mjs on a fake clock. A delivered steer starts a new builder turn in
+// the fake, so each script ends with an ok turn for it.
 import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -68,7 +69,7 @@ const ca = (env, ...args) => run(process.execPath, [CA, ...args], { env, timeout
 
 // A steer that prompt_async keeps rejecting: the file and the blocker stay, the failure is visible.
 async function rejected() {
-  const f = mkRepo('reject', { script: ['ask:which file should I edit?+wait:30000+commit:1'] });
+  const f = mkRepo('reject', { script: ['ask:which file should I edit?+wait:30000+commit:1', 'ok'] });
   const env = { ...base, FAKE_PROMPT_FAIL: 'steer-reject' };
   await ca(env, 'lane', f.repo, 'work', '--detach');
   const q = await waitUntil(() => stateOf(f.repo)?.blocker?.kind === 'question', 60000);
@@ -82,7 +83,7 @@ async function rejected() {
 }
 // A steer rejected twice, then accepted: delivered exactly once, then the file and the blocker are gone.
 async function retried() {
-  const f = mkRepo('retry', { script: ['ask:which file should I edit?+wait:20000+commit:1'] });
+  const f = mkRepo('retry', { script: ['ask:which file should I edit?+wait:20000+commit:1', 'ok'] });
   const env = { ...base, FAKE_PROMPT_FAIL: 'steer-retry', FAKE_PROMPT_FAIL_N: '2' };
   await ca(env, 'lane', f.repo, 'work', '--detach');
   await waitUntil(() => stateOf(f.repo)?.blocker?.kind === 'question', 60000);
@@ -98,7 +99,7 @@ async function retried() {
 // A slow delivery (prompt_async answers after 14 s): during it the file and the answered blocker stay; a
 // second question asked during the delivery is still open after it.
 async function slow() {
-  const f = mkRepo('slow', { script: ['ask:first question+wait:9000+ask:second question+wait:25000+commit:1'] });
+  const f = mkRepo('slow', { script: ['ask:first question+wait:9000+ask:second question+wait:25000+commit:1', 'ok'] });
   const env = { ...base, FAKE_PROMPT_DELAY: 'steer-slow', FAKE_PROMPT_DELAY_MS: '14000' };
   await ca(env, 'lane', f.repo, 'work', '--detach');
   await waitUntil(() => /first question/.test(stateOf(f.repo)?.blocker?.text || ''), 60000);
