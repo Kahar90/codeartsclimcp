@@ -114,7 +114,9 @@ try {
   const cur = await ev('document.querySelector(".curband")?.innerText || ""');
   check('current step band shows step 1 of 7', /current step 1\/7/i.test(cur) && /Demo fixture/.test(cur), cur.slice(0, 90));
   check('current step band shows file chips', (await ev('document.querySelectorAll(".curband .chip").length')) === 2);
-  check('lead and lane sprites mounted', (await ev('document.querySelectorAll(".px-sprite:not(.px-fallback)").length')) === 2);
+  let sprites = 0;
+  for (let i = 0; i < 25 && sprites !== 2; i++) { sprites = await ev('document.querySelectorAll(".px-sprite:not(.px-fallback)").length'); if (sprites !== 2) await wait(200); }
+  check('lead and lane sprites mounted', sprites === 2, String(sprites));
   check('decisions log lists entries', (await ev('document.querySelectorAll(".dec li").length')) === 3);
   check('no horizontal overflow on the plan home', (await ev('document.documentElement.scrollWidth <= document.documentElement.clientWidth')) === true);
   await shot('lanes-home');

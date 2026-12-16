@@ -122,7 +122,7 @@ try {
   check('strict guard: a wip subject mentioning "step N" does not complete the step', JSON.stringify(Signals.uncommittedSteps([{ n: 1 }, { n: 2 }], [{ subject: 'wip: step 2 draft' }])) === '[1,2]');
   check('strict guard: an explicit step commit completes exactly that step', JSON.stringify(Signals.uncommittedSteps([{ n: 1 }, { n: 2 }], [{ subject: 'step 1: thing 1' }])) === '[2]');
 } finally {
-  const target = path.resolve(tmp), base = path.resolve(os.tmpdir()) + path.sep;
+  const target = path.resolve(tmp), base = fs.realpathSync(os.tmpdir()) + path.sep;
   if (!target.startsWith(base)) throw Error('unsafe cleanup path');
   fs.rmSync(target, { recursive: true, force: true });
 }
