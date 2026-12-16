@@ -26,6 +26,10 @@ CHECK: <exact command, e.g. npm run typecheck>
 CHECK: <another command, e.g. npm test>
 Optional: put `CHECK_PARALLEL: 8` on its own line to run independent CHECK lines side by side (1 by
 default, because checks may depend on order; capped at 8). The CHECK_PARALLEL env var overrides it.
+Optional: `COMMIT: runner` on its own line makes the runner commit each step once its CHECK lines pass
+(the builder never commits; a CHECK line belongs to the step above it, the last step runs them all).
+`HANDTEST: off` tells the builder to stop once every CHECK passes, not to hand-test, and to add any extra
+case as a test file. Both are off by default; see docs/reference.md.
 Constraints: no em dashes anywhere. Only touch <files>. Numbers only, never print private data.
 
 Final reply: the steps with their commit hashes, and anything skipped.

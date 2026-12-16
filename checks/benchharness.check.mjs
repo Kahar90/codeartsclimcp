@@ -70,12 +70,12 @@ check('without route C the verdict is insufficient', onlyB?.decision?.verdict ==
 
 // D. A route C dry run against the fake server.
 const bdir = path.join(tmp, 'bench'); const out = path.join(tmp, 'results.jsonl');
-const r = node(['tools/bench.mjs', '--label', 'hc', '--route', 'C', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--e2-line', 'E2-HOOK-LINE', '--results', out], { env: { ...process.env, CA_BENCH_DIR: bdir } });
+const r = node(['tools/bench.mjs', '--label', 'hc', '--route', 'C', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--results', out], { env: { ...process.env, CA_BENCH_DIR: bdir } });
 let rows = []; try { rows = fs.readFileSync(out, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch {}
 const d = rows[0] || {};
 const brief = (() => { try { return fs.readFileSync(path.join(d.dir, 'tasks', 'usage.md'), 'utf8'); } catch { return ''; } })();
 check('the fake run writes one row for route C on workload S', rows.length === 1 && d.route === 'C' && d.workload === 'S' && d.fake === true, (r.stdout + r.stderr).slice(-300));
-check('route C lists the acceptance test as a CHECK after the brief\'s own', /CHECK: node smoke\.mjs\r?\nCHECK: node checks\/accept\.check\.mjs/.test(brief) && /Builder rule: once every CHECK passes, commit; do not hand-test/.test(brief) && /E2-HOOK-LINE\s*$/.test(brief), brief.slice(-300));
+check('route C lists the acceptance test as a CHECK after the brief\'s own, then HANDTEST: off and the default E2 line', /CHECK: node smoke\.mjs\r?\nCHECK: node checks\/accept\.check\.mjs/.test(brief) && /^HANDTEST: off$/m.test(brief) && /COMMIT: runner\s*$/.test(brief) && !/Builder rule/.test(brief), brief.slice(-300));
 check('the acceptance file is in the lane, the hidden suite is not', !!d.dir && fs.existsSync(path.join(d.dir, 'checks', 'accept.check.mjs')) && !fs.readdirSync(d.dir, { recursive: true }).some((f) => /hidden/.test(String(f))));
 check('the row carries the hidden result, scope and fix rounds', d.hidden?.total === 25 && JSON.stringify(d.outOfScope) === '["page1.html"]' && d.fixRounds === 3 && d.wallMs > 0, JSON.stringify({ h: d.hidden?.total, o: d.outOfScope, f: d.fixRounds }));
 

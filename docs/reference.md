@@ -85,6 +85,31 @@ print a machine-readable line: `CA_RESULT {"lane":..,"result":..,"verdict":..,"e
   MCP servers inherit the environment they were launched with, so restart the MCP server or
   harness after changing these variables.
 
+## Brief lines: who commits and how the builder verifies
+
+Two opt-in lines, each on its own line anywhere in the brief. A brief without them runs as before: the
+worker commits each step and may test by hand.
+
+- `COMMIT: runner`: the runner commits, the builder does not (the first prompt tells it never to run
+  `git commit`, `git add`, `git stash` or `git reset`). With more than one numbered step the builder does
+  one step per turn. When a builder turn ends with a dirty tree, the runner runs that step's `CHECK` lines
+  and, when every one passes, commits `step N: <step title>` with the body "committed by the runner
+  (COMMIT: runner)", then sends the next step with a note that the previous one is committed. A `CHECK`
+  line belongs to the numbered step above it, and the last step runs every `CHECK` line, so lines after
+  the step list gate the last step. A step with no `CHECK` line of its own commits on a dirty tree alone.
+  A failing `CHECK` commits nothing and is a normal fix round (`MAX_FIXES`). After the last step, fixes
+  are committed as `fix: make the checks pass` or `fix: review findings`. The final gate still runs every
+  `CHECK` line and reuses the runner's green runs on identical content. If the runner cannot prove the
+  git state (status or HEAD unreadable, staging or commit fails, the tree stays dirty), it commits
+  nothing, logs `runner commit off: <why>` (an interruption of kind `runner-commit-off`) and the worker
+  commits for the rest of the lane. `COMMIT: worker` is the default.
+- `HANDTEST: off`: the builder rule "once every `CHECK` line passes, stop; do not hand-test; add any extra
+  case you want as a test file". It needs at least one `CHECK` line and is ignored without one. Without
+  `COMMIT: runner` the rule says to stop after the worker's commit.
+
+`state.modes` records both (`{ commit, handTest, runnerCommitOff? }`) and `state.runnerCommits` lists
+each runner commit with the number of `CHECK` lines it ran.
+
 ## Troubleshooting
 
 Run `ca doctor`; every failing row has a fix line. Common ones:

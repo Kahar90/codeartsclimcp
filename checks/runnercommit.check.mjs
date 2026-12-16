@@ -1,0 +1,91 @@
+// Contract check for the opt-in brief lines COMMIT: runner (E2, the runner commits each step once its
+// CHECK lines pass) and HANDTEST: off (E1, the builder rule), and for the fix-round count: state.fixes and
+// the summary count the fix rounds actually sent, never the final failing gate as one more.
+// Temp repos and the fake CodeArts server only.
+import './lib/offline.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { run, pool } from './lib/pool.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-runnercommit-')));
+const settings = path.join(tmp, 'settings.json'); fs.writeFileSync(settings, '{"security":{"trustedFolders":[]}}');
+const FAKE = path.join(root, 'checks/lib/fake-codearts.cjs');
+const results = [];
+const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 300) : ''}`);
+const g = (repo, ...a) => spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@local', ...a], { cwd: repo, encoding: 'utf8', windowsHide: true });
+const has = (f) => `node -e "process.exit(require('fs').existsSync('${f}') ? 0 : 1)"`;
+
+async function lane(name, { brief, script, env = {} }) {
+  const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
+  fs.copyFileSync(FAKE, path.join(repo, 'serve'));
+  fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\nserve\nfake-*.json\n');
+  fs.writeFileSync(path.join(repo, 'tasks/work.md'), brief);
+  g(repo, 'init', '-q'); g(repo, 'add', '-A'); g(repo, 'commit', '-qm', 'fixture');
+  const r = await run(process.execPath, [path.join(root, 'runner/ca.mjs'), 'lane', repo, 'work'], {
+    cwd: repo, timeout: 120000,
+    env: { ...process.env, CA_REGISTRY: path.join(tmp, 'registry'), CA_SETTINGS: settings, CA_DASH: '0', CA_NO_PLAN: '1', CA_NO_UPDATE_CHECK: '1', CODEARTS_EXE: process.execPath, NO_REVIEW: '1', STEP_REVIEW: '0', CODEARTS_CLI_AK: 'fake', CODEARTS_CLI_SK: 'fake', STALL_S: '120', THINK_S: '0', ...env },
+  });
+  let st = null; try { st = JSON.parse(fs.readFileSync(path.join(repo, 'tasks/work.lane/state.json'), 'utf8')); } catch {}
+  let summary = ''; try { summary = fs.readFileSync(path.join(repo, 'tasks/work.lane/summary.md'), 'utf8'); } catch {}
+  let prompts = []; try { prompts = fs.readFileSync(path.join(repo, 'fake-prompts.log'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l)).filter((p) => p.agent !== 'plan'); } catch {}
+  const log = g(repo, 'log', '--reverse', '--format=%s%x09%b%x1e', 'HEAD').stdout.split('\x1e').map((x) => x.trim()).filter(Boolean).map((x) => { const [subject, ...b] = x.split('\t'); return { subject, body: b.join('\t') }; }).filter((c) => !/^(fixture|chore:)/.test(c.subject));
+  return { repo, code: r.status, st, summary, prompts, log, dirty: g(repo, 'status', '--porcelain').stdout.trim() };
+}
+const brief1 = (extra) => `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${has('page1.html')}\n${extra}`;
+const brief2 = `Goal: two pages.\n1. Write page1.html. Commit.\nCHECK: ${has('page1.html')}\n2. Write page2.html. Commit.\nCHECK: ${has('page2.html')}\nCOMMIT: runner\n`;
+const failing = 'node -e "process.exit(1)"';
+
+const [one, two, none, red, unknown, redWorker, handOnly] = await pool(4, [
+  () => lane('one', { brief: brief1('COMMIT: runner\nHANDTEST: off\n'), script: ['write:page1.html=<p>1</p>'] }),
+  () => lane('two', { brief: brief2, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'] }),
+  () => lane('none', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
+  () => lane('red', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\nCOMMIT: runner\n`, script: ['write:page1.html=<p>1</p>'], env: { MAX_FIXES: '2' } }),
+  () => lane('unknown', { brief: brief1('COMMIT: runner\n'), script: ['write:page1.html=<p>1</p>+write:.git/index=garbage', 'ok'] }),
+  () => lane('redworker', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\n`, script: ['commit:1', 'ok'], env: { MAX_FIXES: '2' } }),
+  () => lane('handonly', { brief: brief1('HANDTEST: off\n'), script: ['commit:1'] }),
+]);
+const brief = (l) => `exit ${l.code} ${l.st?.result} ${String(l.st?.reason || '').slice(0, 120)} commits ${JSON.stringify(l.log.map((c) => c.subject))}`;
+
+// one step, both lines
+check('one step: the lane ends done with the runner\'s commit "step 1: <step title>"', one.code === 0 && one.st?.result === 'done' && one.log.length === 1 && one.log[0].subject === 'step 1: Write page1.html. Commit.' && /committed by the runner \(COMMIT: runner\)/.test(one.log[0].body), brief(one));
+check('one step: the first prompt tells the builder not to commit', /COMMIT: runner is set/.test(one.prompts[0]?.text || '') && /Never run git commit/.test(one.prompts[0]?.text || ''), (one.prompts[0]?.text || '').slice(-400));
+check('HANDTEST: off: the first prompt carries the builder rule', /Once every CHECK line passes, stop and end your turn\. Do not hand-test/.test(one.prompts[0]?.text || '') && /add it as a test file/.test(one.prompts[0]?.text || ''));
+check('one step: state records the runner commit and the modes', one.st?.runnerCommits?.length === 1 && one.st?.modes?.commit === 'runner' && one.st?.modes?.handTest === 'off', JSON.stringify({ rc: one.st?.runnerCommits, modes: one.st?.modes }));
+check('one step: the tree is clean at the end', !one.dirty, one.dirty);
+
+// two steps: a commit at each step boundary, the next prompt names the previous commit
+check('two steps: the runner commits each step in order with its title', two.code === 0 && two.st?.result === 'done' && JSON.stringify(two.log.map((c) => c.subject)) === JSON.stringify(['step 1: Write page1.html. Commit.', 'step 2: Write page2.html. Commit.']) && two.log.every((c) => /committed by the runner/.test(c.body)), brief(two));
+check('two steps: the first prompt asks for step 1 only', /do step 1 now, then end your turn/.test(two.prompts[0]?.text || ''), (two.prompts[0]?.text || '').slice(-300));
+check('two steps: the next prompt says step 1 was committed and asks for step 2', /The runner committed the previous step as "step 1: Write page1\.html\. Commit\."\. Now do step 2/.test(two.prompts[1]?.text || ''), (two.prompts[1]?.text || '').slice(0, 200));
+check('two steps: step 1 ran only its own CHECK line, step 2 every line', JSON.stringify((two.st?.runnerCommits || []).map((c) => c.checks)) === '[1,2]', JSON.stringify(two.st?.runnerCommits));
+
+// no line: the worker-commit path is unchanged
+check('no COMMIT line: the worker commits, the runner does not', none.code === 0 && none.st?.result === 'done' && !none.st?.runnerCommits && none.log.length === 1 && !/committed by the runner/.test(none.log[0].body), brief(none));
+check('no COMMIT line: the dirty turn end goes through the git clean gate as before', (none.st?.gates || []).some((x) => x.gate === 'git clean' && !x.ok), JSON.stringify(none.st?.gates));
+check('no COMMIT line: the prompts carry no runner-commit or hand-test rule', !none.prompts.some((p) => /COMMIT: runner|Do not hand-test/.test(p.text)));
+
+// a failing CHECK: no commit, bounded fix rounds, counted as sent
+const redFixPrompts = red.prompts.filter((p) => /Runner check failed/.test(p.text));
+check('failing CHECK: the runner never commits', red.log.length === 0 && red.code !== 0 && red.st?.result !== 'done', brief(red));
+check('failing CHECK: the fix prompt asks to end the turn, not to commit', redFixPrompts.length > 0 && redFixPrompts.every((p) => /end your turn; do not commit/.test(p.text) && !/commit the fix/.test(p.text)), redFixPrompts[0]?.text.slice(0, 300));
+check('fix count (COMMIT: runner): 2 rounds sent, state.fixes 2, summary "fix rounds 2"', redFixPrompts.length === 2 && red.st?.fixes === 2 && /fix rounds 2\b/.test(red.summary), `sent ${redFixPrompts.length} state ${red.st?.fixes} ${(red.summary.match(/fix rounds \d+/) || [])[0]}`);
+const wFix = redWorker.prompts.filter((p) => /Runner check failed/.test(p.text));
+check('fix count (worker commits): 2 rounds sent, state.fixes 2, summary "fix rounds 2"', wFix.length === 2 && redWorker.st?.fixes === 2 && /fix rounds 2\b/.test(redWorker.summary) && /after 2 fix rounds/.test(redWorker.st?.reason || ''), `sent ${wFix.length} state ${redWorker.st?.fixes} ${(redWorker.summary.match(/fix rounds \d+/) || [])[0]} ${redWorker.st?.reason}`);
+
+// unknown git status: no runner commit, the reason is logged, the lane does not end done
+check('unknown git status: the runner does not commit', !unknown.log.some((c) => /committed by the runner/.test(c.body)) && unknown.st?.result !== 'done' && unknown.code !== 0, brief(unknown));
+check('unknown git status: runner commits turn off with the git reason logged', (unknown.st?.interruptions || []).some((i) => i.kind === 'runner-commit-off' && /git state unknown/.test(i.what)) && unknown.st?.modes?.commit === 'worker', JSON.stringify(unknown.st?.interruptions));
+
+// HANDTEST: off without COMMIT: runner: the rule ends with the worker's own commit
+check('HANDTEST: off alone: the worker still commits and the rule says stop after the commit', handOnly.code === 0 && /Once every CHECK line passes, stop after the commit\. Do not hand-test/.test(handOnly.prompts[0]?.text || '') && !/COMMIT: runner is set/.test(handOnly.prompts[0]?.text || ''), brief(handOnly));
+
+try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+for (const l of results) console.log(l);
+const fails = results.filter((l) => l.startsWith('FAIL')).length;
+console.log(`\n${results.length - fails}/${results.length} passed`);
+process.exit(fails ? 1 : 0);

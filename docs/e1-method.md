@@ -12,7 +12,7 @@ node tools/bench.mjs --label e1-C-M --route C --workload M --runs 3
 node tools/bench-report.mjs --label '^e1-'
 ```
 
-Add `--ca <path to runner/ca.mjs>` to pin a runner, and `--e2-line "<directive>"` to route C once the runner supports E2. `--fake` runs the same plumbing against `checks/lib/fake-codearts.cjs` with no model calls. Write those rows elsewhere with `--results <file>`. bench-report skips them unless you pass `--include-fake`.
+Add `--ca <path to runner/ca.mjs>` to pin a runner, and `--e2-line "<line>"` to replace route C's E2 line (`COMMIT: runner` by default), or `--e2-line none` to run route C without E2. `--fake` runs the same plumbing against `checks/lib/fake-codearts.cjs` with no model calls. Write those rows elsewhere with `--results <file>`. bench-report skips them unless you pass `--include-fake`.
 
 ## Workloads and routes
 
@@ -25,7 +25,7 @@ Add `--ca <path to runner/ca.mjs>` to pin a runner, and `--e2-line "<directive>"
 | Hidden suite | `bench/hidden/S.hidden.mjs`, 25 cases | `bench/hidden/M.hidden.mjs`, 43 cases |
 | Scope | `usage.mjs` | `server.mjs`, `data/`, `.gitignore` |
 
-Route C appends the builder rule to the brief: "once every CHECK passes, commit; do not hand-test; add any extra case you want as a test file under checks/". New files under `checks/` are in scope for route C only. Changing a visible check file is out of scope on every route.
+Route C appends the runner's own brief lines: `HANDTEST: off` (E1: the runner tells the builder to stop once every CHECK passes, not to hand-test, and to add any extra case as a test file) and `COMMIT: runner` (E2: the runner commits each step once its CHECK lines pass). The rule text lives in `runner/briefmode.mjs`, not in the bench. A scope line puts new files under `checks/` in scope, for route C only. Changing a visible check file is out of scope on every route.
 
 The hidden suites were written from the request text alone and committed before anyone read `verify.mjs` or `api.check.mjs`. They live in `bench/hidden/`, which bench never copies into a lane, and run only after the lead's fix loop ends.
 
@@ -36,7 +36,7 @@ The hidden suites were written from the request text alone and committed before 
 - **builderTurns, reviewerTurns.** `step-finish` events per role, from `tools/lane-profile.mjs`.
 - **fresh.** Input, output, reasoning and cache write. Cache reads are excluded. The total is what the 25% rule uses, and `freshByRole` splits it into build and review.
 - **reported.** The runner's own total (input, output, reasoning and cache read), as the dashboard shows it.
-- **fixRounds.** Runner fix rounds actually sent, plus lead fix lanes. `state.fixes` counts the last failing gate as one more round, so bench caps it at the configured limit.
+- **fixRounds.** Runner fix rounds actually sent (`state.fixes`, 0.12.0 and later), plus lead fix lanes.
 - **outOfScope.** Files changed between the fixture commit and HEAD that fall outside the scope. `tasks/` belongs to the lead and is excluded.
 - **hidden.** Passed and total cases, with the names of the failed cases.
 - **tags.** Builder turns, wall time and tokens per lane-profile tag (orient, implement, check, hand-test, commit, reply).
