@@ -42,21 +42,35 @@ export function compareModels(models, ids) {
   });
 }
 
-// The lane's own models, each with the env var that sets it.
-export const configModels = () => [
-  { role: 'build', ref: CFG.build, env: 'BUILD_MODEL' }, { role: 'review', ref: CFG.review, env: 'REVIEW_MODEL' },
-  { role: 'step review', ref: CFG.stepReview, env: 'STEP_REVIEW_MODEL' }, { role: 'think fallback', ref: CFG.thinkFallback, env: 'THINK_FALLBACK_MODEL' },
-].filter((m) => m.ref && m.ref !== 'none');
+// Which reviews a lane runs, so a model is checked only when the lane calls it. NO_REVIEW=1 runs none. Step
+// reviews are off by default since 0.13.0: a brief line `STEP_REVIEW: on` (or `off`) wins, then env
+// STEP_REVIEW=1. runner/lane.mjs decides with this at lane start and `ca doctor` for its model rows.
+export function reviewRoles(brief = '', env = process.env) {
+  const review = env.NO_REVIEW !== '1';
+  const line = (String(brief).match(/^\s*STEP_REVIEW:\s*([\w-]+)/m) || [])[1];
+  return { review, stepReview: review && (line ? /^on$/i.test(line) : env.STEP_REVIEW === '1') };
+}
+
+// The lane's own models, each with the env var that sets it; a review model only when that review runs.
+export const configModels = (env = process.env) => {
+  const on = reviewRoles('', env);
+  return [
+    { role: 'build', ref: CFG.build, env: 'BUILD_MODEL' }, on.review && { role: 'review', ref: CFG.review, env: 'REVIEW_MODEL' },
+    on.stepReview && { role: 'step review', ref: CFG.stepReview, env: 'STEP_REVIEW_MODEL' }, { role: 'think fallback', ref: CFG.thinkFallback, env: 'THINK_FALLBACK_MODEL' },
+  ].filter((m) => m && m.ref && m.ref !== 'none');
+};
 
 // Model lines in the repo's briefs (tasks/*.md), read the way runner/lane.mjs reads them.
 const BRIEF_LINES = [['build', 'MODEL'], ['think fallback', 'FALLBACK_MODEL'], ['review', 'REVIEW_MODEL'], ['step review', 'STEP_REVIEW_MODEL']];
-export function briefModels(repo) {
+export function briefModels(repo, env = process.env) {
   const dir = path.join(repo, 'tasks');
   let files = []; try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.md')).sort(); } catch { return []; }
   const out = [];
   for (const f of files) {
     let text = ''; try { text = fs.readFileSync(path.join(dir, f), 'utf8'); } catch { continue; }
+    const on = reviewRoles(text, env);
     for (const [role, line] of BRIEF_LINES) {
+      if ((role === 'review' && !on.review) || (role === 'step review' && !on.stepReview)) continue;
       const ref = (text.match(new RegExp(`^\\s*${line}:\\s*([\\w.-]+\\/[\\w.-]+)`, 'm')) || [])[1];
       if (ref) out.push({ role, ref, brief: `tasks/${f}`, line });
     }

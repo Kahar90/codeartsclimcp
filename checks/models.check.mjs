@@ -33,7 +33,7 @@ const env0 = { ...process.env };
 process.env.MAAS_API_KEY = 'fake-maas';
 for (const k of ['BUILD_MODEL', 'REVIEW_MODEL', 'STEP_REVIEW_MODEL', 'THINK_FALLBACK_MODEL']) delete process.env[k];
 const M = await import(pathToFileURL(path.join(ROOT, 'runner', 'modelcheck.mjs')).href);
-const defaults = M.configModels();
+const defaults = M.configModels({ STEP_REVIEW: '1' });
 check('every MaaS default (build, review, step review, think fallback) is in the live list', defaults.length === 4 && defaults.every((m) => LIVE.includes(M.maasApiId(m.ref))), JSON.stringify(defaults.map((m) => `${m.role}=${m.ref}`)));
 check('the -fast alias sends the live flash ID', M.maasApiId('maas/deepseek-v4.1-flash-fast') === 'deepseek-v4.1-flash-1017', M.maasApiId('maas/deepseek-v4.1-flash-fast'));
 check('closest ID: a dated rename of the old ID', M.closestId('deepseek-v4.1-flash', LIVE) === 'deepseek-v4.1-flash-1017');
@@ -47,14 +47,21 @@ const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const base = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_CREDENTIALS: path.join(tmp, 'creds.json'), CA_DASH: '0', CA_DASH_PORT: '9',
   CODEARTS_EXE: process.execPath, NO_REVIEW: '1', CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', MAAS_API_KEY: 'fake-maas', STALL_S: '60', THINK_S: '0', LANE_TIMEOUT: '120' };
 for (const k of ['BUILD_MODEL', 'REVIEW_MODEL', 'STEP_REVIEW_MODEL', 'THINK_FALLBACK_MODEL']) delete base[k];
-const doctorRows = async (dir, list) => {
-  const r = await run(process.execPath, [CA, 'doctor', '--json', dir], { env: { ...base, MAAS_BASE_URL: list }, timeout: 60000 });
+// Doctor checks a review model only when the lane would call it: no NO_REVIEW, and step reviews only when on.
+const doctorRows = async (dir, list, env = {}) => {
+  const r = await run(process.execPath, [CA, 'doctor', '--json', dir], { env: { ...base, NO_REVIEW: '', STEP_REVIEW: '', MAAS_BASE_URL: list, ...env }, timeout: 60000 });
   try { return JSON.parse(r.stdout).checks.filter((c) => /^model|^maas models/.test(c.name)); } catch { return [{ name: 'parse', status: 'fail', detail: (r.stdout + r.stderr).slice(0, 200) }]; }
 };
 const docRepo = path.join(tmp, 'doc'); fs.mkdirSync(path.join(docRepo, 'tasks'), { recursive: true });
 spawnSync('git', ['init', '-q'], { cwd: docRepo });
 let rows = await doctorRows(docRepo, stubUrl('live'));
-check('doctor, live list: a row per default model, all ok', rows.length === 4 && rows.every((r) => r.status === 'ok'), JSON.stringify(rows));
+check('doctor, live list: a row per default model (build, review, think fallback), all ok', rows.length === 3 && rows.every((r) => r.status === 'ok') && !rows.some((r) => r.name === 'model step review'), JSON.stringify(rows));
+rows = await doctorRows(docRepo, stubUrl('live'), { STEP_REVIEW_MODEL: 'maas/deepseek-v4.1-flash-gone' });
+check('doctor, step reviews off: a missing step-review model has no row', rows.length === 3 && rows.every((r) => r.status === 'ok'), JSON.stringify(rows));
+rows = await doctorRows(docRepo, stubUrl('live'), { STEP_REVIEW_MODEL: 'maas/deepseek-v4.1-flash-gone', STEP_REVIEW: '1' });
+check('doctor, STEP_REVIEW=1: the missing step-review model is a fail row', rows.find((r) => r.name === 'model step review')?.status === 'fail', JSON.stringify(rows));
+rows = await doctorRows(docRepo, stubUrl('live'), { REVIEW_MODEL: 'maas/glm-gone', NO_REVIEW: '1' });
+check('doctor, NO_REVIEW=1: no review model row', rows.length === 2 && !rows.some((r) => /review/.test(r.name)), JSON.stringify(rows));
 rows = await doctorRows(docRepo, stubUrl('renamed'));
 const buildRow = rows.find((r) => r.name === 'model build');
 check('doctor, renamed list: the build model has a fail row', buildRow?.status === 'fail', JSON.stringify(rows));
@@ -87,17 +94,21 @@ async function lane(name, list, script = ['ok'], env = {}) {
 // The step-review model only matters when step reviews are on (off by default since 0.13.0).
 const STEP_GONE = { STEP_REVIEW_MODEL: 'maas/deepseek-v4.1-flash-gone' };
 const dumpIn = (name) => ({ CA_DUMP_ENV: path.join(tmp, `${name}-env.json`) });
-const [renamed, live, offline, gone, stepOff, stepOn, effort, effortBad] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
+const [renamed, live, offline, gone, stepOff, stepOn, effort, effortBad, noReview, reviewGone] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
   () => lane('gone', stubUrl('live'), ['nomodel', 'ok']),
   () => lane('stepoff', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '' }),
   () => lane('stepon', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '1' }),
   () => lane('effort', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'none', ...dumpIn('effort') }),
-  () => lane('effortbad', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'no ne' })]);
+  () => lane('effortbad', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'no ne' }),
+  () => lane('noreview', stubUrl('live'), ['ok'], { REVIEW_MODEL: 'maas/glm-gone', NO_REVIEW: '1' }),
+  () => lane('reviewgone', stubUrl('live'), ['ok'], { REVIEW_MODEL: 'maas/glm-gone', NO_REVIEW: '' })]);
 check('lane, renamed list: refused with exit 1', renamed.code === 1, `${renamed.code} ${renamed.out.slice(-300)}`);
 check('lane, renamed list: no server started and no turn played', !/starting codearts server/.test(renamed.out) && !renamed.turns && !renamed.state, renamed.out.slice(-300));
 check('lane refusal names the build model and the closest ID, not the unused step-review model', /build, think fallback model maas\/deepseek-v4\.1-flash-1017 is not/.test(renamed.out) && /maas\/deepseek-v4\.1-flash-0901/.test(renamed.out), renamed.out.slice(-300));
 check('step reviews off: a missing step-review model does not stop the lane', stepOff.code === 0 && stepOff.turns >= 1 && !/step review model/.test(stepOff.out), `${stepOff.code} ${stepOff.out.slice(-300)}`);
 check('step reviews on (STEP_REVIEW=1): a missing step-review model refuses the lane', stepOn.code === 1 && !stepOn.turns && /step review model maas\/deepseek-v4\.1-flash-gone is not/.test(stepOn.out), `${stepOn.code} ${stepOn.out.slice(-300)}`);
+check('NO_REVIEW=1: a missing review model does not stop the lane', noReview.code === 0 && noReview.turns === 1 && !/review model/.test(noReview.out), `${noReview.code} ${noReview.out.slice(-300)}`);
+check('with reviews on, a missing review model refuses the lane', reviewGone.code === 1 && !reviewGone.turns && /review model maas\/glm-gone is not/.test(reviewGone.out), `${reviewGone.code} ${reviewGone.out.slice(-300)}`);
 check('lane, live list: starts and finishes', live.code === 0 && live.turns === 1 && /DONE/.test(live.out), `${live.code} ${live.out.slice(-300)}`);
 // ---- CA_BUILD_EFFORT: the build model's calls carry options.reasoningEffort, nothing else changes ----
 check('no CA_BUILD_EFFORT: the build prompt uses the plain build model', live.prompts[0]?.model?.modelID === 'deepseek-v4.1-flash-1017', JSON.stringify(live.prompts[0]?.model));
