@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { authProblem } from './authsignal.mjs';
-import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, health, hhmmss, killTree, laneId, lanes, now, oneLine, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
+import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
 import { classifyError, recordRetry, retryFor } from './errclass.mjs';
@@ -197,9 +197,58 @@ export async function runLane(repoArg, task, opts = {}) {
   // lane's private server only; the lane never writes process.env or user config, so the choice
   // cannot leak to another lane or the global config. Unknown values throw here, visibly.
   const TOOL_PROFILE_MODE = selectToolProfile(brief, process.env.CA_TOOL_PROFILE);
-  const START = (resumed && resumed.start) || git(repo, 'rev-parse', 'HEAD');
-  const dirtyAll = () => git(repo, 'status', '--porcelain').split(/\r?\n/).filter((l) => l && !/^.. "?(tasks\/|\.codeartsdoer)/.test(l));
-  const PRE_DIRTY = new Set(dirtyAll());
+  // ---------- checked git reads (spec A1) ----------
+  // Every read that can decide a write, a reuse, an approval, a review, an acceptance or a merge goes
+  // through gitRun, so an unknown answer (a corrupt index, an unreadable HEAD, a failed spawn) is never
+  // mistaken for a clean tree or a valid commit. A deciding read that fails fails closed.
+  const STATUS_ARGS = ['status', '--porcelain=v1', '-z', '--untracked-files=all'];
+  const excludedPath = (p) => /^(?:tasks\/|\.codeartsdoer)/.test(String(p));
+  const firstError = (res) => String((res && res.err) || '').split(/\r?\n/).find((l) => l.trim())
+    || (res && res.code === null ? 'git could not be started' : `exit ${res ? res.code : '?'}`);
+  const statusUnknownReason = (res) => `git state unknown: git status ${res && typeof res.code === 'number' ? `exited ${res.code}` : 'failed to start'}: ${firstError(res)}`;
+  const headUnknownReason = (res, label = 'HEAD') => `git state unknown: git rev-parse ${label} ${res && typeof res.code === 'number' ? `exited ${res.code}` : 'failed to start'}: ${firstError(res)}`;
+  // A path's content fingerprint: file bytes hashed, a symlink target, a marker when the file is gone.
+  // The baseline compares this so a second edit that leaves the same status (" M") is still seen.
+  const pathFingerprint = (p) => {
+    const full = path.join(repo, p);
+    let st; try { st = fs.lstatSync(full); } catch { return 'gone'; }
+    try {
+      if (st.isSymbolicLink()) return 'link:' + fs.readlinkSync(full);
+      if (st.isFile()) return 'file:' + crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      return 'other:' + (st.mode & 0o777777);
+    } catch { return 'unreadable'; }
+  };
+  const START_RES = (resumed && resumed.start) ? { code: 0, out: String(resumed.start) + '\n', err: '' } : gitRun(repo, 'rev-parse', 'HEAD');
+  const START = (resumed && resumed.start) || parseHead(START_RES);
+  const START_UNKNOWN = START ? '' : headUnknownReason(START_RES, 'HEAD');
+  // Baseline: every path already dirty before the lane, with its status and content fingerprint, so a
+  // second edit to it (same status, new bytes) is still recorded as this lane's uncommitted change.
+  // Runner-owned paths (the lane's own tasks/ and .codeartsdoer state) never gate the tree. A rename or
+  // copy is runner-owned only when BOTH its new path and its source are runner-owned: a rename that moves
+  // a lane file into the work tree (or out of it) is this lane's change, not noise.
+  const runnerOwned = (e) => excludedPath(e.path) && (!e.orig || excludedPath(e.orig));
+  const PRE_DIRTY = new Map();
+  let PRE_DIRTY_UNKNOWN = '';
+  {
+    const res = gitRun(repo, ...STATUS_ARGS);
+    const entries = parseStatus(res);
+    if (entries === null) PRE_DIRTY_UNKNOWN = statusUnknownReason(res);
+    else for (const e of entries) if (!runnerOwned(e)) PRE_DIRTY.set(e.path, { xy: e.xy, fp: pathFingerprint(e.path) });
+  }
+  // Read the working-tree status once: the non-lane paths that are dirty for this lane (new since the
+  // baseline, or changed in status or content since it), or null when the status read is unknown.
+  const readDirty = () => {
+    const res = gitRun(repo, ...STATUS_ARGS);
+    const entries = parseStatus(res);
+    if (!entries) return { paths: null, res };
+    const paths = entries.filter((e) => !runnerOwned(e)).filter((e) => {
+      const base = PRE_DIRTY.get(e.path);
+      if (!base) return true;
+      if (base.xy !== e.xy) return true;
+      return base.fp !== pathFingerprint(e.path);
+    }).map((e) => e.path);
+    return { paths, res };
+  };
   const T0 = now();
 
   const S = {
@@ -1019,8 +1068,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     }
   }
 
-  // Files already dirty before the lane started are not this lane's fault: leave them out of the gate.
-  const dirty = () => dirtyAll().filter((l) => !PRE_DIRTY.has(l));
+  // Paths that are dirty for this lane: new since the baseline, or changed in status or content since
+  // it. null when the status read is unknown, so every caller fails closed instead of seeing a clean tree.
+  const dirty = () => readDirty().paths;
   // The CHECK shell inherits the runner's PATH. A supervisor launched by a service, a daemon or the
   // CodeArts CLI often has a minimal PATH with no node on it, so `node --check ...` exits 127
   // "command not found". Put the node running the runner first on PATH so every CHECK line resolves
@@ -1108,8 +1158,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // the check again. Failures and mutated runs are never cached, and the cache holds only the output.
   const checkCache = [];
   const handleCheckRequest = async (req) => {
-    const head = git(repo, 'rev-parse', 'HEAD');
-    const clean = dirty().length === 0;
+    const head = parseHead(gitRun(repo, 'rev-parse', 'HEAD'));
+    const d0 = dirty();
+    const clean = d0 !== null && d0.length === 0;
     const arg = String(req.arg || '').trim();
     const runLine = async (n, cmd) => {
       const fpBefore = contentFingerprint();
@@ -1118,7 +1169,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       // not pay for the check twice. A missing fingerprint, changed content or a failed run is never
       // reused.
       let hit = null;
-      if (fpBefore) for (let i = checkCache.length - 1; i >= 0; i--) { const e = checkCache[i]; if (e.n === n && e.cmd === cmd && e.fp === fpBefore) { hit = e; break; } }
+      if (head && fpBefore) for (let i = checkCache.length - 1; i >= 0; i--) { const e = checkCache[i]; if (e.n === n && e.cmd === cmd && e.fp === fpBefore) { hit = e; break; } }
       if (hit) {
         L(`  = check service: reused green ${n} (identical content)`);
         S.workerChecks.push({ n, cmd, code: hit.code, ms: hit.ms, at: now(), head, clean, fp: fpBefore, cached: true }); save(true);
@@ -1128,11 +1179,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       const t0 = now(); const r = await runCheck(cmd);
       // A check that mutated the tree cannot vouch for the content the gate will see: record no
       // fingerprint so the run is never reused.
-      const fp = contentFingerprint() === fpBefore ? fpBefore : null;
+      const fp = head && contentFingerprint() === fpBefore ? fpBefore : null;
       L(`  < check service: exit ${r.code} (${dur(now() - t0)})`);
       S.workerChecks.push({ n, cmd, code: r.code, ms: r.ms, at: now(), head, clean, fp }); save(true);
       // Cache only green runs with a valid fingerprint, bounded in memory: no secrets, no extra logs.
-      if (fp && r.code === 0) { checkCache.push({ n, cmd, fp, code: r.code, ms: r.ms, out: r.out }); while (checkCache.length > 64) checkCache.shift(); }
+      if (head && fp && r.code === 0) { checkCache.push({ n, cmd, fp, code: r.code, ms: r.ms, out: r.out }); while (checkCache.length > 64) checkCache.shift(); }
       return { n, cmd, code: r.code, ms: r.ms, out: r.out };
     };
     const lines = [];
@@ -1151,7 +1202,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     writeCheckResult(req.id, { id: req.id, code, out, at: now() });
   };
   async function gitCleanGate() {
-    const d = dirty();
+    const dr = readDirty();
+    if (dr.paths === null) {
+      const why = statusUnknownReason(dr.res);
+      S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
+      return { ok: false, unknown: true, what: 'git status unknown', reason: why };
+    }
+    const d = dr.paths;
     if (d.length) {
       // A dirty tree that cannot be written is a blocked disk, not a code problem: the worker can never
       // commit it, so end the build loop at once (no fix round) with the same reason as the start probe.
@@ -1174,7 +1231,12 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       if (dec.action === 'commit') {
         const step = stepProgress(S).current;
         const subject = step ? `step ${step.n}: ${oneLine(step.text, 120)}` : `step ${S.commits + 1}: the worker's uncommitted work`;
-        git(repo, 'add', '-A');
+        const stg = gitRun(repo, 'add', '-A');
+        if (stg.code !== 0) {
+          const why = `staging failed: ${oneLine(firstError(stg), 200)}`;
+          S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
+          return { ok: false, write: true, what: 'commit failed', reason: why };
+        }
         const cm = spawnSync('git', ['commit', '-m', subject, '-m', `committed by the runner: the worker's commit was refused (${oneLine(refused, 200)})`], { cwd: repo, encoding: 'utf8', windowsHide: true });
         if (cm.status !== 0) {
           const first = String((cm.stderr || '') + (cm.stdout || '')).trim().split(/\r?\n/).find((l) => l.trim()) || `exit ${cm.status}`;
@@ -1185,7 +1247,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         S.interruptions.push({ at: now(), phase: 'gate', kind: 'commit-fallback', what: `${subject} (${oneLine(refused, 160)})` }); save(true);
         L(`== commit fallback: committed "${subject}" (the worker's commit was refused)`);
         syncCommits();
-        if (dirty().length) {
+        const still = readDirty();
+        if (still.paths === null) {
+          const why = statusUnknownReason(still.res);
+          S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
+          return { ok: false, unknown: true, what: 'git status unknown', reason: why };
+        }
+        if (still.paths.length) {
           const why = `commit failed: git clean still failing after the runner's commit`;
           S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
           return { ok: false, write: true, what: 'commit failed', reason: why };
@@ -1324,8 +1392,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     // its turn, the verdict describes content that no longer exists, so it can never be accepted: end
     // needs review with an actionable reason and never auto-commit these changes.
     const warn = [];
-    if (git(repo, 'rev-parse', 'HEAD') !== head0) warn.push('the reviewer moved HEAD');
-    if (dirty().length) warn.push('the reviewer left uncommitted changes in the work tree');
+    const headNowRes = gitRun(repo, 'rev-parse', 'HEAD');
+    const headNow = parseHead(headNowRes);
+    if (!headNow) warn.push(headUnknownReason(headNowRes, 'HEAD'));
+    else if (headNow !== head0) warn.push('the reviewer moved HEAD');
+    const drA = readDirty();
+    if (drA.paths === null) warn.push(statusUnknownReason(drA.res));
+    else if (drA.paths.length) warn.push('the reviewer left uncommitted changes in the work tree');
     if (warn.length) {
       S.errors.push({ at: now(), msg: warn.join('; ') }); L(`! ${warn.join('; ')}`);
       S.verdict = 'needs fixes';
@@ -1403,7 +1476,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     return rb;
   };
   const startFinalReview = async (prev, forceFresh) => {
-    const head0 = git(repo, 'rev-parse', 'HEAD');
+    const head0Res = gitRun(repo, 'rev-parse', 'HEAD');
+    const head0 = parseHead(head0Res);
+    if (!head0) throw Object.assign(new Error(headUnknownReason(head0Res, 'HEAD')), { caUnverified: true });
     const rb = finalReviewPrompt(prev);
     // A focused fix round reuses the previous healthy reviewer session (its context is already warm),
     // unless it is missing, busy, errored, changed model or has an intervening turn: then a fresh one.
@@ -1446,7 +1521,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   let specReviewCancel = false;   // set when the speculative review is discarded, so its poller stops at once
   let reviewHalt = null;          // set when the lead stopped/ended the lane while its adopted speculative review was driven
   const startSpecReview = (prev) => {
-    const head = git(repo, 'rev-parse', 'HEAD');
+    const head = parseHead(gitRun(repo, 'rev-parse', 'HEAD'));
+    if (!head) return null;
     const at = now();
     const rb = finalReviewPrompt(prev);
     const rec = { sid: null, sidP: null, head, from: prev && prev.to ? prev.to : START, at, used: false, promise: null, prev, baseline: null, reused: false, handoff: false };
@@ -1517,16 +1593,18 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (CFG.noReview || specReview || specReviewStarting) return;
     const pg = stepProgress(S);
     if (!pg.total || pg.done !== pg.total) return;
-    if (dirty().length) return;
+    const dSpec = dirty();
+    if (!dSpec || dSpec.length) return;
     // Nothing new to review: in a review fix round the tree is clean at the HEAD the last review already saw
     // until the fix is committed. Speculating there only spends review tokens on a review that gets discarded.
     const lastRound = S.reviewRounds[S.reviewRounds.length - 1];
-    if (lastRound && lastRound.to && git(repo, 'rev-parse', 'HEAD').startsWith(String(lastRound.to).slice(0, 7))) return;
+    if (lastRound && lastRound.to) { const hNow = parseHead(gitRun(repo, 'rev-parse', 'HEAD')); if (hNow && hNow.startsWith(String(lastRound.to).slice(0, 7))) return; }
     // Reserve the round before any await: a tick that runs during the grace below must not start a second
     // review alongside this one (startSpecReview sets specReview at once, but the guard also covers the gap).
     specReviewStarting = true;
     try {
-      startSpecReview(S.reviewRounds[S.reviewRounds.length - 1]);
+      const rec = startSpecReview(S.reviewRounds[S.reviewRounds.length - 1]);
+      if (!rec) return; // HEAD unknown: no speculative review on an unprovable commit
       // The speculative review reads the whole range, so cancel a step review still in flight, after the same
       // short grace the idle path allows (a nearly done finding can still reach the builder). Once cancelled,
       // mark the commits that review covered as reviewed so maybeStepReview does not relaunch it next tick.
@@ -1562,7 +1640,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // handle { sid, head, from, at, promise, spec } or null when review is off.
   const beginFinalReview = async () => {
     if (CFG.noReview) return null;
-    const head = git(repo, 'rev-parse', 'HEAD');
+    const headRes = gitRun(repo, 'rev-parse', 'HEAD');
+    const head = parseHead(headRes);
+    if (!head) throw Object.assign(new Error(headUnknownReason(headRes, 'HEAD')), { caUnverified: true });
     if (specReview && specReview.head === head) {
       specReview.used = true;
       if (S.specReview) S.specReview.used = true;
@@ -1706,9 +1786,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   };
 
   // ---- run ----
-  let exitCode = 1, reason = '', review = null, forcedResult = '', finalReviewed = false;
+  let exitCode = 1, reason = '', review = null, forcedResult = '', finalReviewed = false, headUnknownEnd = false;
   server.events(onEvent, (up) => { S.sse = up; }).catch(() => {});
   try {
+    if (!START) throw Object.assign(new Error(START_UNKNOWN), { caUnverified: true });
+    if (PRE_DIRTY_UNKNOWN) throw Object.assign(new Error(PRE_DIRTY_UNKNOWN), { caUnverified: true });
     // Probe before the codearts server: a repo the lane cannot write to will fail every commit, so end
     // the lane at once as failed instead of starting a server and spending model calls on a blocked disk.
     const wp = writeProbe(repo);
@@ -1718,7 +1800,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     S.server = { url: server.url, pw: server.pw, pid: server.child.pid, version: server.version }; save(true);
     say(`server ${server.url} (codearts ${server.version}); watch: ca tail ${id} -f | ca attach ${id} | ca dash`);
     ensureDash().then((u) => u && L(`dashboard: ${u}`));
-    if (PRE_DIRTY.size) { S.preDirty = [...PRE_DIRTY].slice(0, 20); say(`note: ${PRE_DIRTY.size} file(s) were already dirty before the lane (excluded from the git gate): ${S.preDirty.slice(0, 5).join(', ')}`); }
+    if (PRE_DIRTY.size) { S.preDirty = [...PRE_DIRTY.keys()].slice(0, 20); say(`note: ${PRE_DIRTY.size} file(s) were already dirty before the lane (excluded from the git gate): ${S.preDirty.slice(0, 5).join(', ')}`); }
 
     // A wrong AK/SK is written to server.log at sign-in, before the first model call. Give the log up
     // to 3 s, then end the lane at once instead of retrying for a minute. No retry, no backoff.
@@ -1787,6 +1869,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         // instead of being reported as a missing step.
         let g = await gitCleanGate();
         if (!g.ok) {
+          // A git status that cannot be read means the tree cannot be proven clean: end unverified at once.
+          if (g.unknown) { reason = g.reason; exitCode = 4; forcedResult = 'unverified'; headUnknownEnd = true; say(g.reason); break; }
           // A blocked disk ends the build loop at once: the worker cannot commit, so a fix round is wasted.
           if (g.write) { reason = g.reason; exitCode = 1; forcedResult = ''; say(`${g.what === 'repo writable' ? 'repo not writable' : 'commit could not be made'}; no fix round (${g.reason || g.what})`); break; }
           if (++S.fixes > CFG.fixes) { reason = `gates still failing after ${CFG.fixes} fix rounds: ${g.what}`; exitCode = 1; break; }
@@ -1819,7 +1903,12 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         // place of a new one; a stale one is aborted and replaced. A CHECK that fails or cannot run aborts
         // and discards this review. Record HEAD first: a CHECK that moves it or writes the tree makes this
         // review stale, and that must be caught before the lane can be accepted as done.
-        const headBeforeChecks = git(repo, 'rev-parse', 'HEAD');
+        const headBeforeRes = gitRun(repo, 'rev-parse', 'HEAD');
+        const headBeforeChecks = parseHead(headBeforeRes);
+        if (!headBeforeChecks) {
+          reason = headUnknownReason(headBeforeRes, 'HEAD'); exitCode = 4; forcedResult = 'unverified'; headUnknownEnd = true;
+          say(reason); break;
+        }
         const fr = await beginFinalReview();
         g = await runChecks();
         if (!g.ok) {
@@ -1837,8 +1926,15 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         // was before the CHECK ran, so that proof is stale the moment the tree or HEAD moved. Never mark a
         // tree the checks changed as done: discard the stale review and require a commit through the same
         // bounded fix path, then run the gates and the review again on the new HEAD.
-        const dirtyAfterChecks = dirty();
-        const headAfterChecks = git(repo, 'rev-parse', 'HEAD');
+        const dirtyAfterRes = readDirty();
+        const headAfterRes = gitRun(repo, 'rev-parse', 'HEAD');
+        const headAfterChecks = parseHead(headAfterRes);
+        if (dirtyAfterRes.paths === null || !headAfterChecks) {
+          if (fr) { await discardFinalReview(fr); if (fr.spec) specReview = null; }
+          reason = dirtyAfterRes.paths === null ? statusUnknownReason(dirtyAfterRes.res) : headUnknownReason(headAfterRes, 'HEAD');
+          exitCode = 4; forcedResult = 'unverified'; headUnknownEnd = true; say(reason); break;
+        }
+        const dirtyAfterChecks = dirtyAfterRes.paths;
         if (dirtyAfterChecks.length || headAfterChecks !== headBeforeChecks) {
           if (fr) { await discardFinalReview(fr); if (fr.spec) specReview = null; }
           const what = dirtyAfterChecks.length ? `${dirtyAfterChecks.length} uncommitted change${dirtyAfterChecks.length === 1 ? '' : 's'} left by the checks` : 'the checks moved HEAD';
@@ -1873,7 +1969,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       // REVIEW (read-only plan agent, different model). It reads code, not checks, so it still runs
       // when the checks could not run (unverified): a reviewer asking for fixes wins over it. The clean
       // success path already ran its review beside the checks, so this only covers the rest.
-      if (!finalReviewed && (exitCode === 0 || forcedResult === 'unverified') && !CFG.noReview) {
+      if (!headUnknownEnd && !finalReviewed && (exitCode === 0 || forcedResult === 'unverified') && !CFG.noReview) {
         const fr = await beginFinalReview();
         phase('review', 'reviewing');
         await finishFinalReview(fr);
@@ -1896,6 +1992,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     forcedResult = '';
     if (err && err.caWrite) { reason = `repo not writable: ${err.where}: ${err.wpError}`; exitCode = 1; L(`! ${reason}`); }
     else if (err && err.caAuth) { reason = 'auth'; exitCode = 3; }
+    else if (err && err.caUnverified) { reason = err.message; exitCode = 4; forcedResult = 'unverified'; L(`! ${reason}`); }
     else if (err && err.caStop) { reason = 'stopped'; exitCode = 1; L('== stopped while queued for a model slot'); }
     else { reason = `runner error: ${err.message}`; exitCode = 1; L(`! ${reason}`); }
   }
@@ -1919,8 +2016,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     `models: build ${buildModel}, review ${REVIEW} | fresh ${fmtFreshTokens(S.tokens)} over ${S.tokens.steps} steps | by agent: build ${tokenTotal(S.tokensBy.build)}, review ${tokenTotal(S.tokensBy.review)}, other ${tokenTotal(S.tokensBy.other)}${byModel}`,
     `commits ${S.commits} (brief has ${stepCount} numbered lines):`, log || '(none)',
     ...(S.briefWarnings?.length ? [`brief warnings: ${briefWarningLines(S.briefWarnings).join(' | ')}`] : []),
-    left.length ? `UNCOMMITTED: ${left.slice(0, 8).join(', ')}` : 'work tree: clean',
-    ...(PRE_DIRTY.size ? [`already dirty before the lane (ignored): ${[...PRE_DIRTY].slice(0, 8).join(', ')}`] : []),
+    left === null ? 'work tree: unknown (git status failed)' : left.length ? `UNCOMMITTED: ${left.slice(0, 8).join(', ')}` : 'work tree: clean',
+    ...(PRE_DIRTY.size ? [`already dirty before the lane (ignored): ${[...PRE_DIRTY.keys()].slice(0, 8).join(', ')}`] : []),
     `gates: ${S.gates.length ? S.gates.map((g) => `${g.gate} ${g.ok ? 'ok' : 'FAIL'}`).join(' | ') : '(none ran)'} | fix rounds ${S.fixes}`,
     `worker checks: ${S.workerChecks.length} runs (${wcGreen} green), gate reused: ${gateReused ? 'yes' : 'no'}`,
     ...(S.reviewRounds.length ? [`review rounds: ${S.reviewRounds.length} (${S.reviewRounds.map((x) => x.verdict).join(' -> ')})`] : []),

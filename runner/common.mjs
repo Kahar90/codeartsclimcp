@@ -94,6 +94,44 @@ export const writeAtomic = (f, text) => {
 export const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 export const killTree = (pid) => { if (!pid) return; if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch {} } } };
 export const git = (cwd, ...args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }); return (r.stdout || '').trim(); };
+// Checked git: every result carries its exit status so a caller that decides a write, a reuse, an
+// approval, a review, an acceptance or a merge can tell a real answer from an unknown one. `code` is
+// the exit status, or null when the spawn itself failed (then `err` holds the spawn error message).
+// `out` is stdout untrimmed and `err` is stderr, so a caller never loses a partial result or a
+// diagnostic line to trimming.
+export const gitRun = (cwd, ...args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  if (r.error) return { code: null, out: String(r.stdout || ''), err: String((r.error && r.error.message) || r.error) };
+  return { code: typeof r.status === 'number' ? r.status : null, out: String(r.stdout || ''), err: String(r.stderr || '') };
+};
+// Read `git status --porcelain=v1 -z` output: null unless the status succeeded, else an array of
+// { xy, path, orig? }. Records are NUL-delimited (so a path with a space or a non-ASCII name is kept
+// verbatim); a rename or copy record is followed by its source path, kept as `orig`.
+export const parseStatus = (res) => {
+  if (!res || res.code !== 0) return null;
+  const parts = String(res.out || '').split('\0');
+  const entries = [];
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (!rec) continue;
+    const xy = rec.slice(0, 2);
+    const p = rec.slice(3);
+    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+      const orig = parts[i + 1]; i++;
+      entries.push({ xy, path: p, orig });
+    } else {
+      entries.push({ xy, path: p });
+    }
+  }
+  return entries;
+};
+// Read `git rev-parse HEAD`: the trimmed id only when the read succeeded and is a full 40 or 64 hex
+// commit id, else null. A short, malformed or failed read is never mistaken for a real HEAD.
+export const parseHead = (res) => {
+  if (!res || res.code !== 0) return null;
+  const id = String(res.out || '').trim();
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id) ? id : null;
+};
 // ---------- CodeArts environment (same as installers/codearts.cmd) ----------
 export const envCache = {};
 export function userEnv(name) {

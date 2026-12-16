@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import authCmd from './auth.mjs';
 import { laneRow, laneStatusOf, printRows, statusRow, updateNotice } from './commands.mjs';
-import { EXE, HERE, INSTALL_HINT, SETTINGS, SKILL, alive, briefWarningLines, briefWarningsFor, caEnv, dashUrl, die, dur, findLane, git, health, hhmmss, laneId, now, oneLine, readJSON, resultOf, sleep, stepProgress, userEnv, workerShell, writeProbe } from './common.mjs';
+import { EXE, HERE, INSTALL_HINT, SETTINGS, SKILL, alive, briefWarningLines, briefWarningsFor, caEnv, dashUrl, die, dur, findLane, git, gitRun, health, hhmmss, laneId, now, oneLine, parseStatus, readJSON, resultOf, sleep, stepProgress, userEnv, workerShell, writeProbe } from './common.mjs';
 import { briefModels, compareModels, configModels, fetchMaasModels, maasApiId, missingMessage } from './modelcheck.mjs';
 import { freshTokens, tokenTotal, withTotal } from './tokens.mjs';
 
@@ -252,8 +252,17 @@ export function cmdWorkspace(args) {
   if (land) {
     if (!fs.existsSync(clone)) die(`no workspace to land: ${clone}`, 2);
     // tasks/ holds the plan and lane logs the lead and runner update while lanes run: they never block a land.
-    const dirtyTree = git(repo, 'status', '--porcelain', '--', '.', ':!tasks');
-    if (dirtyTree) die(`main tree is dirty in ${repo}: commit or stash first, then land\n${oneLine(dirtyTree, 200)}`, 1);
+    // A status read that fails is unknown, not clean: refuse to land, before any fetch, merge or clone removal.
+    const statusRes = gitRun(repo, 'status', '--porcelain=v1', '-z', '--', '.', ':!tasks');
+    const statusEntries = parseStatus(statusRes);
+    if (statusEntries === null) {
+      const first = String(statusRes.err || '').split(/\r?\n/).find((l) => l.trim()) || (statusRes.code === null ? 'git could not be started' : `exit ${statusRes.code}`);
+      die(`cannot read git status in ${repo}: ${oneLine(first, 300)}`, 1);
+    }
+    if (statusEntries.length) {
+      const dirtyTree = statusEntries.slice(0, 5).map((e) => e.path).join(', ');
+      die(`main tree is dirty in ${repo}: commit or stash first, then land\n${oneLine(dirtyTree, 200)}`, 1);
+    }
     const f = run(repo, 'fetch', clone, branch);
     if (f.status !== 0) fail('git fetch failed', f);
     const m = run(repo, 'merge', '--no-ff', 'FETCH_HEAD');
