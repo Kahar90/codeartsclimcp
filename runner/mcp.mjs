@@ -10,6 +10,8 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readUpdateCache, compareVersions } from './lifecycle.mjs';
+import { statusRows, summaryResult } from './commands.mjs';
+import { planList } from './plan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CA = path.join(HERE, 'ca.mjs');
@@ -232,9 +234,10 @@ const TOOLS = [
     name: 'ca_status',
     description: 'Snapshot of all lanes as JSON: status (key, label, tone, reason), health, phase, elapsed, step progress, tokens, result, verdict. status.label is the one word a person sees (Verified, Unverified, Checks failing, Merged, ...); use it instead of reading result. Use it to see what exists and what finished; to wait for a lane, block on ca_wait instead of polling this.',
     inputSchema: { type: 'object', properties: { all: { type: 'boolean', description: 'include lanes that finished more than 24 h ago' } }, required: [] },
-    ok: [0],
-    timeout: 60000,
-    build: (a) => ['status', '--json', ...(a.all ? ['--all'] : [])],
+    run: (a) => {
+      const rows = statusRows(['--json', ...(a.all ? ['--all'] : [])]);
+      return { content: [{ type: 'text', text: JSON.stringify(rows, null, 2) }], isError: false };
+    },
   },
   {
     name: 'ca_wait',
@@ -257,9 +260,11 @@ const TOOLS = [
     name: 'ca_summary',
     description: 'Final report of one lane as JSON: status (key, label, tone, reason), result, verdict, commits, gates, fix rounds, interruptions, steering, outside-repo access and the summary text. Read it when a lane ends, judge the reviewer findings against the brief and verify the work yourself; open ca_tail only when the summary points at a problem.',
     inputSchema: { type: 'object', properties: { lane: { type: 'string', description: 'lane id or task name (as in ca_status)' } }, required: ['lane'] },
-    ok: [0],
-    timeout: 60000,
-    build: (a) => ['summary', needStr(a.lane, 'lane'), '--json'],
+    run: (a) => {
+      const r = summaryResult(['--json', needStr(a.lane, 'lane')]);
+      if (r.error) return { content: [{ type: 'text', text: r.error }], isError: true };
+      return { content: [{ type: 'text', text: r.json }], isError: false };
+    },
   },
   {
     name: 'ca_tail',
@@ -364,9 +369,7 @@ const TOOLS = [
     name: 'ca_plan_list',
     description: 'List the registered plans with their state and a per-wave lane summary (ca plan list). Use it to see which plan is active and what it still contains before closing it.',
     inputSchema: { type: 'object', properties: {}, required: [] },
-    ok: [0],
-    timeout: 30000,
-    build: () => ['plan', 'list'],
+    run: () => ({ content: [{ type: 'text', text: planList() }], isError: false }),
   },
   {
     name: 'ca_plan_close',

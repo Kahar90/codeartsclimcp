@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { CA_ENTRY, EXE, HERE, PLANS, REG, ackNote, alive, caEnv, compact, controlTarget, dashUrl, die, dur, findLane, health, killTree, laneAlive, laneId, laneIndex, laneMemoFor, laneSeen, lanes, lanesSnapshot, now, oneLine, planClosed, plans, plansSnapshot, readAcks, readJSON, readJSONCached, resultOf, setAck, sleep, stepProgress, withRegistrySnapshot, writeAcks } from './common.mjs';
+import { CA_ENTRY, EXE, HERE, PLANS, REG, ackNote, alive, caEnv, compact, controlTarget, dashUrl, die, dur, findLane, health, killTree, laneAlive, laneId, laneIndex, laneLookup, laneMemoFor, laneSeen, lanes, lanesSnapshot, now, oneLine, pickOne, planClosed, plans, plansSnapshot, readAcks, readJSON, readJSONCached, resultOf, setAck, sleep, stepProgress, withRegistrySnapshot, writeAcks } from './common.mjs';
 import { laneActions, laneKind } from './controls.mjs';
 import { classify, finishLaneFile } from './lanestate.mjs';
 import { tokenTotal, withTotal } from './tokens.mjs';
@@ -148,18 +148,26 @@ export function cmdStatus(args) {
   if (!rows.length) { console.log('no lanes (ca status --all for older ones)'); return; }
   printRows(rows);
 }
-export function cmdSummary(args) {
-  const l = findLane(args.filter((a) => !a.startsWith('--'))[0]);
-  const s = l.s; const sm = path.join(l.dir, 'summary.md');
-  const text = fs.existsSync(sm) ? fs.readFileSync(sm, 'utf8') : '';
-  if (args.includes('--json')) {
+export function summaryResult(args) {
+  return withRegistrySnapshot(() => {
+    const found = laneLookup(args.filter((a) => !a.startsWith('--'))[0]);
+    if (found.error) return found;
+    const l = found.lane; const s = l.s; const sm = path.join(l.dir, 'summary.md');
+    const text = fs.existsSync(sm) ? fs.readFileSync(sm, 'utf8') : '';
+    if (!args.includes('--json')) return { l, text };
     const pg = stepProgress(s);
-    console.log(JSON.stringify({ id: l.id, task: l.task, repo: l.repo, result: s.result || '', status: laneStatusOf(l), reason: s.reason || '', verdict: s.verdict || '',
+    const data = { id: l.id, task: l.task, repo: l.repo, result: s.result || '', status: laneStatusOf(l), reason: s.reason || '', verdict: s.verdict || '',
       elapsedMs: (s.finishedAt || now()) - s.startedAt, tokens: withTotal(s.tokens), tokensBy: tokensByView(s), tokensByModel: tokensByModelView(s), commits: s.commitLog || [], steps: pg.list,
-      gates: s.gates || [], steers: s.steers || [], interruptions: s.interruptions || [], outside: s.outside || [], summary: text, dir: l.dir, blocked: s.blocker || null }, null, 2));
-    return;
-  }
-  if (text) { process.stdout.write(text.endsWith('\n') ? text : text + '\n'); return; }
+      gates: s.gates || [], steers: s.steers || [], interruptions: s.interruptions || [], outside: s.outside || [], summary: text, dir: l.dir, blocked: s.blocker || null };
+    return { l, text, json: JSON.stringify(data, null, 2) };
+  });
+}
+export function cmdSummary(args) {
+  const r = summaryResult(args);
+  if (r.error) die(r.error, r.code);
+  const l = r.l; const s = l.s;
+  if (args.includes('--json')) { console.log(r.json); return; }
+  if (r.text) { process.stdout.write(r.text.endsWith('\n') ? r.text : r.text + '\n'); return; }
   console.log(`lane ${l.id} ${s.result ? s.result + ', no summary.md yet' : 'still running'}`);
   printRows([laneRow(l)]);
 }
