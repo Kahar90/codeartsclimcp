@@ -8,7 +8,7 @@ import { authProblem } from './authsignal.mjs';
 import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
-import { briefModes, builderRules, carryHint, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
+import { briefModes, builderRules, carryHint, checkHelp, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
 import { classifyError, recordRetry, retryFor } from './errclass.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
@@ -144,7 +144,7 @@ export async function runLane(repoArg, task, opts = {}) {
   }
   // The build prompt, the continuation brief and every gate fix round tell the worker to run a CHECK
   // line through that helper instead of its sandboxed shell.
-  const CHECK_HELP = `\n\nRun a CHECK line with \`node tasks/${task}.lane/check.mjs <N>\` (1 = first line, \`all\` = every line, no argument lists them). It runs outside your sandbox, where the local network works, and prints the output and exit code. Use it instead of running a check command directly.`;
+  const CHECK_HELP = checkHelp(task);
   // The runner owns tasks/<task>.lane/check.mjs: a worker that overwrites or deletes it gets it back
   // on the next tick, and at most once a minute a notice not to edit runner files (delivered like a steer).
   let lastHelperNotice = 0;

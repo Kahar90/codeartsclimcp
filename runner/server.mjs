@@ -23,6 +23,10 @@ const isPromptAsync = (method, p) => method === 'POST' && /\/prompt_async$/.test
 // through a memory dir inside the lane dir, so the user's own memory and ~/.codeartsdoer stay as they
 // are. The title agent is off as well: nothing reads a lane session's title, and generating it cost
 // about 33.6k fresh tokens per lane.
+// A bash call that names no timeout is cut at 30 s instead of CodeArts' 120 s: in the sandbox a Git Bash child
+// can stall at start or exit (step 4f: 14 of 373 no-timeout lane calls hung, 1682 s lost over 32 bench runs),
+// while legitimate no-timeout calls took at most 10.2 s. A value already in the user's env wins.
+const BASH_DEFAULT_TIMEOUT_MS = '30000';
 export function laneServerEnv(env, laneDir) {
   let config = {};
   if (env.OPENCODE_CONFIG_CONTENT) {
@@ -33,7 +37,7 @@ export function laneServerEnv(env, laneDir) {
   fs.mkdirSync(memoryDir, { recursive: true });
   fs.writeFileSync(path.join(memoryDir, 'status.json'), JSON.stringify({ status: false }));
   const agent = { ...config.agent, title: { ...config.agent?.title, disable: true } };
-  return { ...env, ENABLE_TOOL_LAZY_LOADING: 'false', OPENCODE_MEMORY_DIR: memoryDir, OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, agent }) };
+  return { ...env, OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS: env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || BASH_DEFAULT_TIMEOUT_MS, ENABLE_TOOL_LAZY_LOADING: 'false', OPENCODE_MEMORY_DIR: memoryDir, OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, agent }) };
 }
 
 // ---------- one private codearts server ----------

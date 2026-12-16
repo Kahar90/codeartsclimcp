@@ -102,6 +102,11 @@ export function builderRules({ task, runnerCommit, handtest = 'on', step, stepLi
   return `\n\n${out.join('\n')}`;
 }
 
+// Appended to every builder prompt that may lead to a check run. The lane server cuts a bash call that names no
+// timeout at 30 s (laneServerEnv in runner/server.mjs): step 4f found 14 of 373 no-timeout calls hung in the
+// sandbox and none of 134 with one, and legitimate no-timeout calls took at most 10.2 s.
+export const checkHelp = (task) => `\n\nRun a CHECK line with \`node tasks/${task}.lane/check.mjs <N>\` (1 = first line, \`all\` = every line, no argument lists them). It runs outside your sandbox, where the local network works, and prints the output and exit code. Use it instead of running a check command directly.\nPass a timeout of 600000 on the bash call for the check helper and for every test, install and build command: a bash call without a timeout is stopped after 30 s.`;
+
 export const stepSubject = (step) => `step ${step.n}: ${oneLine(step.text, 120)}`;
 
 export function nextStepPrompt({ subject, next, lines = [], lastStep, handtest = 'on', carried = [] }) {
