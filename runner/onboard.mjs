@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { trustFolder } from '../scripts/trust.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CA_MJS = path.join(HERE, 'ca.mjs');
@@ -72,17 +73,10 @@ const isUnder = (list, p) => {
   const a = path.resolve(p).toLowerCase();
   return list.some((f) => { const b = path.resolve(f).toLowerCase(); return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep); });
 };
-// Add a folder to security.trustedFolders (idempotent), keeping every other setting.
+// Add a folder to security.trustedFolders (idempotent), keeping every other setting: locked and atomic,
+// so a lane starting meanwhile neither loses its folder nor reads a half-written file (scripts/trust.mjs).
 function addTrusted(folder) {
-  const re = loadSettings();
-  if (re.err) return false;
-  const obj = re.obj;
-  obj.security = obj.security && typeof obj.security === 'object' && !Array.isArray(obj.security) ? obj.security : {};
-  if (!Array.isArray(obj.security.trustedFolders)) obj.security.trustedFolders = [];
-  if (!isUnder(obj.security.trustedFolders.map(String).filter(Boolean), folder)) obj.security.trustedFolders.push(folder);
-  fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
-  fs.writeFileSync(SETTINGS, JSON.stringify(obj, null, 2) + '\n');
-  return true;
+  try { return trustFolder(folder, { file: SETTINGS }).ok; } catch { return false; }
 }
 
 const readFileSafe = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
@@ -187,13 +181,9 @@ export default async function onboard(args) {
       const re = loadSettings(); // re-read: keep every other setting
       if (re.err) add(repoRows, 'trusted folder', 'fail', `cannot parse ${SETTINGS}: ${re.err}`, 'fix the JSON (or rename the file) and rerun; nothing was overwritten');
       else {
-        const obj = re.obj;
-        obj.security = obj.security && typeof obj.security === 'object' && !Array.isArray(obj.security) ? obj.security : {};
-        if (!Array.isArray(obj.security.trustedFolders)) obj.security.trustedFolders = [];
-        if (!isUnder(obj.security.trustedFolders.map(String).filter(Boolean), repo)) obj.security.trustedFolders.push(repo);
-        fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
-        fs.writeFileSync(SETTINGS, JSON.stringify(obj, null, 2) + '\n');
-        add(repoRows, 'trusted folder', 'fixed', `added ${repo} to security.trustedFolders`);
+        let r; try { r = trustFolder(repo, { file: SETTINGS }); } catch (e) { r = { ok: false, error: e.message }; }
+        if (r.ok) add(repoRows, 'trusted folder', 'fixed', `added ${repo} to security.trustedFolders`);
+        else add(repoRows, 'trusted folder', 'fail', r.error, `add ${repo} to ${SETTINGS} by hand`);
       }
     } else add(repoRows, 'trusted folder', 'planned', `${repo} is not in security.trustedFolders`, `ca onboard --yes adds it (or add it to ${SETTINGS})`);
   }
