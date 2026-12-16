@@ -1467,10 +1467,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     return prev.sid;
   };
   let reviewInvalidated = ''; // set when the acceptance revalidation finds the reviewed content changed
+  const VERDICT_LINE = /VERDICT:\s*(ready|needs fixes)/i;
   const applyFinalReview = async (rsid, rres, head0, from, at) => {
     const text = String(rres.text || '').trim();
     let body = text || `(no review text: ${rres.reason || 'empty'})`;
-    const vm = rres.ok && text.match(/VERDICT:\s*(ready|needs fixes)/i);
+    const vm = rres.ok && text.match(VERDICT_LINE);
     S.verdict = vm ? vm[1].toLowerCase() : `missing${rres.ok ? '' : ' (' + rres.reason + ')'}`;
     // Acceptance revalidation: the reviewer is read-only. If HEAD moved or the work tree is dirty after
     // its turn, the verdict describes content that no longer exists, so it can never be accepted: end
@@ -1853,6 +1854,19 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       }
       if (rr.ok && fresh.ok) rr = { ...rr, ok: true, text: fresh.text, msgId: fresh.msgId || null };
       else if (rr.ok) rr = { sid: fr.sid, ok: false, reason: fresh.reason || 'empty', text: fresh.text || '' };
+    }
+    // A review that ends without its VERDICT line is asked once, in the same session, for only that line.
+    if (rr.ok && !VERDICT_LINE.test(rr.text)) {
+      const ask = 'Your review ended without the final VERDICT line. Reply with only that line: exactly "VERDICT: ready" or "VERDICT: needs fixes".';
+      L(`== review ended without a VERDICT line; asking session ${fr.sid} for it once`);
+      await send(fr.sid, ask, REVIEW, 'plan');
+      const o = await drive(fr.sid, REVIEW, 'plan', 'review', () => ask);
+      if (o.ok) {
+        const fresh = await freshReviewReply(fr.sid, rr.msgId || null);
+        const line = fresh.ok && (fresh.text.match(/^.*VERDICT:\s*(ready|needs fixes).*$/im) || [])[0];
+        if (line) rr = { ...rr, text: `${rr.text}\n${line.trim()}`, msgId: fresh.msgId || null };
+      } else if (o.reason === 'stopped' || o.reason === 'timeout' || o.reason === 'server-died') { reviewHalt = { reason: o.reason, exit: 1, forced: '' }; return; }
+      else if (o.reason === 'auth') rr = { sid: fr.sid, ok: false, reason: 'auth', text: rr.text, ...(o.keys ? { keys: o.keys } : {}) };
     }
     if (!rr.ok && rr.reason === 'auth') { reason = 'auth'; exitCode = 3; forcedResult = ''; if (rr.keys) S.keysMessage = rr.keys; }
     await applyFinalReview(fr.sid, rr, fr.head, fr.from, fr.at);
