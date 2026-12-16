@@ -77,7 +77,7 @@ const span = (gates) => Math.max(...gates.map((g) => g.at + (g.ms || 0))) - Math
 const orderOf = (gates) => JSON.stringify(gates.map((g) => g.gate));
 
 // Every scenario is independent (own repo, shared registry), so start them all first and await the pool.
-const [a, b, c, d, e, f, g, j, k, l, m, o0, p, h, i, n] = await pool(4, [
+const [a, b, c, d, e, f, g, j, k, l, m, o0, p, h, i, n, ns] = await pool(4, [
   () => lane('reuse', countBrief, ['write:page1.html=<p>thing 1</p>\n+run:all+commit:1']),
   () => lane('mutate', countBrief, ['commit:1+run:all+commit:2']),
   () => lane('seq', slowBrief, ['commit:1']),
@@ -94,6 +94,9 @@ const [a, b, c, d, e, f, g, j, k, l, m, o0, p, h, i, n] = await pool(4, [
   () => lane('revsmall', reviewBrief('review small'), ['commit:1'], REV),
   () => lane('revlarge', reviewBrief('review large'), [`write:big.txt=${BIG}+commit:1`], REV),
   () => lane('specadopt', reviewBrief('review adopt'), ['commit:1'], { NO_REVIEW: '', STEP_REVIEW: '0', FAKE_REVIEW_MS: '8000', STEP_REVIEW_TIMEOUT: '1' }),
+  // N on a loaded machine: prompt_async for the review takes 2.5 s, longer than the whole 1 s polling budget,
+  // while the builder is still busy for 6 s (so the poller, not the final review, meets the deadline first)
+  () => lane('specadoptslow', reviewBrief('review adopt slow'), ['commit:1+wait:6000'], { NO_REVIEW: '', STEP_REVIEW: '0', FAKE_REVIEW_MS: '8000', STEP_REVIEW_TIMEOUT: '1', FAKE_PROMPT_DELAY: 'Prepared context from the runner', FAKE_PROMPT_DELAY_MS: '2500' }),
 ]);
 
 // A: run every CHECK green on a dirty tree, then commit the identical content.
@@ -193,6 +196,11 @@ check('N a speculative review past its polling budget is adopted on the same ses
 check('N exactly one final-review prompt for the HEAD (no replay)',
   np.length === 1 && np[0].text.includes('Prepared context from the runner'),
   `prompts ${np.length} aborts ${JSON.stringify(n.aborts.slice(0, 120))}`);
+
+const nsp = (ns.prompts || []).filter((p) => p.agent === 'plan');
+check('N slow prompt_async: the budget starts when the review prompt is accepted, so the review is adopted, not aborted and replayed',
+  ns.code === 0 && ns.st?.result === 'done' && nsp.length === 1 && !ns.aborts.trim(),
+  `${ns.code} ${ns.st?.result} prompts ${nsp.length} aborts ${JSON.stringify(ns.aborts.slice(0, 120))}`);
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;

@@ -1628,7 +1628,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         sent.add(rb.trim()); // the runner's own prompt: never list it as a TUI steer
         await server.api('POST', `/session/${rec.sid}/prompt_async`, { model: splitModel(REVIEW), agent: 'plan', parts: [{ type: 'text', text: rb }] });
         L(`== speculative review (${REVIEW}, plan agent) session ${rec.sid}${rec.reused ? ' (reused healthy reviewer context)' : ''} on ${head.slice(0, 8)}: starts while the builder wraps up`);
-        const deadline = at + CFG.stepReviewTimeout * 1000; let sawBusy = false, text = '';
+        // The polling budget starts once the prompt is accepted, not at `at`: on a loaded machine creating the
+        // session and sending the prompt can take longer than the whole budget, and a deadline already passed
+        // before the first status read would abort a healthy review as never started and replay it.
+        const deadline = now() + CFG.stepReviewTimeout * 1000; let sawBusy = false, text = '';
         // A handoff (the final review is awaited and the normal driver takes this session over) must settle
         // the poller promptly without aborting its live model turn. Poll in short slices so the handoff is
         // seen within a fraction of a second instead of waiting out the full status interval.
