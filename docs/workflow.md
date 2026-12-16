@@ -75,12 +75,11 @@ summaries, not transcripts.
     `READ_STREAK`; a brief line `WRITE_FIRST: off` turns it off).
   - the worker runs only the check for the step before each commit; the runner runs every CHECK
     line once at the end. Do not ask for the whole suite per step: it multiplies the lane time.
-- Step reviews are on by default: each `step N:` commit gets a short read-only review (the review
-  model) while the builder works on the next step. Real findings reach the builder as a steer at
-  once, instead of in a fix round at the end. The final review then starts as soon as the work tree
-  is clean and runs while the CHECK lines run. Turn step reviews off for one lane with a brief line
-  `STEP_REVIEW: off`, or everywhere with env `STEP_REVIEW=0` (both cost review tokens, not time).
-- On MaaS, step reviews use fast flash (`STEP_REVIEW_MODEL` to change it). The final review (GLM 5.3) stays the
+- Step reviews are off by default. Turn them on for one lane with a brief line `STEP_REVIEW: on`,
+  or everywhere with env `STEP_REVIEW=1`: each `step N:` commit then gets a short read-only review
+  while the builder works on the next step, and real findings reach the builder as a steer at once.
+  On bench lanes they gave 1 useful verdict in 9 and cost 43% of the fresh tokens, so they stay opt-in.
+- On MaaS, step reviews use fast flash (`STEP_REVIEW_MODEL` to change it). The final review (GLM 5.3) is the
   quality gate. It starts as soon as every numbered step is committed and the tree is clean, while the builder
   wraps up; if the builder commits again, that review is discarded and runs again on the new commit.
 - A final "needs fixes" verdict is fixed inside the lane: the findings go back to the same builder

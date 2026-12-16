@@ -50,7 +50,7 @@ guard({ children });
 const env = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath,
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', RATE_BACKOFF_S: '1', LANE_TIMEOUT: '240', NO_COMMIT_S: '0',
   BUILD_MODEL: STEP_MODEL, STEP_REVIEW_MODEL: STEP_MODEL, REVIEW_MODEL, FAKE_STEP_GAP_MS: '5000', FAKE_REVIEW_MS: '1000', STEP_REVIEW_GRACE_S: '10' };
-delete env.NO_REVIEW; delete env.STEP_REVIEW;
+delete env.NO_REVIEW; env.STEP_REVIEW = '1'; // step reviews are opt-in; this check covers their budget
 
 const repo = path.join(tmp, 'main-repo'); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));

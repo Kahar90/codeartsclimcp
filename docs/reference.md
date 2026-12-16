@@ -70,6 +70,10 @@ print a machine-readable line: `CA_RESULT {"lane":..,"result":..,"verdict":..,"e
   the CodeArts quota.
 - Per lane: first brief line `MODEL: maas/glm-5.3` (complex lanes only) and/or `REVIEW_MODEL: ...`. Globally: env
   `BUILD_MODEL`, `REVIEW_MODEL`. `NO_REVIEW=1` skips the review.
+- Step reviews (a short read-only review of each `step N:` commit while the builder works on) are off
+  by default. Turn them on for one lane with a brief line `STEP_REVIEW: on`, or everywhere with env
+  `STEP_REVIEW=1`. A brief line `STEP_REVIEW: off` wins over the env var. They use `STEP_REVIEW_MODEL`
+  (MaaS: flash). The final review always runs and covers every commit.
 - OpenAI-compatible direct endpoint: set `CA_CUSTOM_BASE_URL` and `CA_CUSTOM_API_KEY` in the
   environment, then use `custom/<id>` for a build or review model. Custom keys are
   environment-only (never persisted by `ca auth`) and stay separate from `MAAS_API_KEY`.
@@ -130,6 +134,6 @@ Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `CA_CUSTOM_BASE_URL`, `CA_CUSTOM_API_K
 `MAX_FIXES`, `CHECK_TIMEOUT`, `LANE_TIMEOUT`, `NO_COMMIT_S` (900; `0` disables: a running builder
 with no new commit this long raises a blocker the lead sees at once), `FIRST_WRITE_S` (300) and `READ_STREAK` (25) (the runner steers a builder
 that stays this long or reads this many times without changing a file to make its first change; `0` disables each, a brief line
-`WRITE_FIRST: off` disables both), `NO_REVIEW=1`, `CA_DASH=0`, `CA_DASH_PORT`,
+`WRITE_FIRST: off` disables both), `NO_REVIEW=1`, `STEP_REVIEW=1` (opt in to step reviews), `CA_DASH=0`, `CA_DASH_PORT`,
 `CA_REGISTRY`, `CA_CREDENTIALS`, `RATE_WAIT_S` (1800), `RATE_BACKOFF_S` (45), `NET_WAIT_S` (1800),
 `CA_MAX_LANES_PER_MODEL` (e.g. `maas/glm-5.3=2,default=4`, `off`), `CA_DASH_HOSTS` (extra dashboard hosts for a proxy).

@@ -4,6 +4,7 @@
 //    keeps working; a "STEP VERDICT: fix" reply reaches the builder as a steer that names the step
 //  - the final review starts right after the git clean gate and runs while the CHECK lines run
 //  - a failed CHECK aborts that (stale) final review; the review runs again after the fix round
+//  - step reviews are opt-in: off with no switch; on with env STEP_REVIEW=1 or a "STEP_REVIEW: on" brief line
 //  - STEP_REVIEW=0, a "STEP_REVIEW: off" brief line and NO_REVIEW=1 turn step reviews off
 import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
@@ -21,7 +22,7 @@ const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 
 const base = { ...process.env, CA_REGISTRY: reg, CA_SETTINGS: settings, CA_DASH: '0', CODEARTS_EXE: process.execPath,
   CODEARTS_CLI_AK: 'fake-ak', CODEARTS_CLI_SK: 'fake-sk', STALL_S: '60', THINK_S: '0', RATE_BACKOFF_S: '1', LANE_TIMEOUT: '240',
   FAKE_STEP_GAP_MS: '7000', FAKE_REVIEW_MS: '2000' };
-delete base.NO_REVIEW; delete base.STEP_REVIEW;
+delete base.NO_REVIEW; base.STEP_REVIEW = '1'; // step reviews are opt-in; scenario A opts in by brief line instead
 const SLOW = 'node -e "setTimeout(()=>{},5000)"';
 const FIXED = 'node -e "process.exit(require(\'fs\').existsSync(\'fixed\')?0:1)"';
 const REVIEWS = [
@@ -51,14 +52,15 @@ const brief2 = `Goal: two pages.\n1. Write page1.html. Commit.\n2. Write page2.h
 // (steps, slowstep) need the builder to stay busy so the runner's commit watcher can start (and cancel) a
 // step review; a 4-way overlap starves that watcher and no step review runs at all, so those two run alone
 // after the pool. The remaining scenarios do not depend on step reviews and overlap safely.
-const [coveredFinal, gatefail, envoff, briefoff, noreview] = await pool(4, [
+const [coveredFinal, gatefail, envoff, briefoff, noreview, byDefault] = await pool(4, [
   () => lane('coveredfinal', { script: ['steps:1', 'ok'], brief: '1. Write page1.html. Commit.\nCHECK: node -e 0\n', env: { FAKE_STEP_REVIEW_MS: '90000' } }),
   () => lane('gatefail', { script: ['steps:1', 'fix', 'ok'], brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${FIXED}\n`, review: [['STEP VERDICT', 'STEP VERDICT: ok'], ['VERDICT', '1. DONE\nVERDICT: ready']], env: { FAKE_REVIEW_MS: '4000' } }),
   () => lane('envoff', { script: ['steps:1,2', 'ok'], brief: brief2.replace(SLOW, 'node -e 0'), env: { STEP_REVIEW: '0', FAKE_STEP_GAP_MS: '1500' } }),
   () => lane('briefoff', { script: ['steps:1,2', 'ok'], brief: 'STEP_REVIEW: off\n' + brief2.replace(SLOW, 'node -e 0'), env: { FAKE_STEP_GAP_MS: '1500' } }),
   () => lane('noreview', { script: ['steps:1,2', 'ok'], brief: brief2.replace(SLOW, 'node -e 0'), env: { NO_REVIEW: '1', FAKE_STEP_GAP_MS: '1500' } }),
+  () => lane('default', { script: ['steps:1,2', 'ok'], brief: brief2.replace(SLOW, 'node -e 0'), env: { STEP_REVIEW: '', FAKE_STEP_GAP_MS: '1500' } }),
 ]);
-const A = await lane('steps', { script: ['steps:1,2', 'ok'], brief: brief2 });
+const A = await lane('steps', { script: ['steps:1,2', 'ok'], brief: 'STEP_REVIEW: on\n' + brief2, env: { STEP_REVIEW: '' } });
 const slowstep = await lane('slowstep', { script: ['steps:1,2', 'ok'], brief: brief2.replace(SLOW, 'node -e 0'), env: { FAKE_STEP_GAP_MS: '6000', FAKE_STEP_REVIEW_MS: '90000', STEP_REVIEW_GRACE_S: '3' } });
 
 // A: two steps, step 1 gets a fix finding, final review overlaps the slow check
@@ -100,6 +102,8 @@ check('the final review ran again on the fixed commit (2 final prompts)', fin.le
 // C: switches
 check('STEP_REVIEW=0: no step review, final review still runs', envoff.code === 0 && !envoff.prompts.some((p) => /STEP VERDICT/.test(p.text)) && envoff.prompts.some((p) => p.agent === 'plan'), `${envoff.code} ${envoff.prompts.length}`);
 check('"STEP_REVIEW: off" brief line: no step review', briefoff.code === 0 && !briefoff.prompts.some((p) => /STEP VERDICT/.test(p.text)), `${briefoff.code}`);
+check('no switch: no step review by default, final review still runs', byDefault.code === 0 && !byDefault.prompts.some((p) => /STEP VERDICT/.test(p.text)) && byDefault.prompts.some((p) => p.agent === 'plan') && /^step reviews: off$/m.test(byDefault.summary), `${byDefault.code} ${byDefault.prompts.length}`);
+check('"STEP_REVIEW: on" brief line opts in (scenario A ran step reviews with no env switch)', A.prompts.some((p) => /STEP VERDICT/.test(p.text)));
 check('NO_REVIEW=1: no review of any kind', noreview.code === 0 && !noreview.prompts.some((p) => p.agent === 'plan'), `${noreview.code}`);
 
 for (const l of results) console.log(l);
