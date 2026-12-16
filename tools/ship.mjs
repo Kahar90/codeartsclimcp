@@ -1,14 +1,8 @@
 #!/usr/bin/env node
-// tools/ship.mjs: the release tail in one command, so the lead can start it in the background and move on.
+// tools/ship.mjs: release tail in one command.
 //   node tools/ship.mjs [--push] [--skip-full] [--dry-run]
-// Before: `node tools/release.mjs <version>` and fill the new CHANGELOG.md section.
-// Steps (stops at the first failure, prints the time of each):
-//   1. CHANGELOG.md has a dated, non-empty section for the package.json version
-//   2. only package.json, CHANGELOG.md and tasks/ may be uncommitted; package.json + CHANGELOG.md are
-//      committed as "release <version>: <first changelog line>"
-//   3. npm run check:full (skip with --skip-full when it already ran on this commit)
-//   4. node scripts/install-local.mjs (refuses while a lane runs)
-//   5. --push: git push origin HEAD
+// Requires `node tools/release.mjs <version>` and a filled CHANGELOG.md section.
+// Steps: validate changelog, commit release files as "release <version>", check:full, install locally, --push.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,11 +30,7 @@ const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf
 const cl = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
 const m = cl.match(new RegExp(`^##\\s+${version.replace(/\./g, '\\.')}\\s+\\(\\d{4}-\\d{2}-\\d{2}\\)[^\\n]*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, 'm'));
 if (!m) die(`CHANGELOG.md has no "## ${version} (YYYY-MM-DD)" section: run node tools/release.mjs <version> first`);
-const body = m[1].trim();
-if (!body) die(`the CHANGELOG.md section for ${version} is empty: write what changed first`);
-// The subject is the first bullet (a section may start with a heading such as "Updates").
-const lines = body.split(/\r?\n/);
-const first = (lines.find((l) => /^\s*[-*]\s+/.test(l)) || lines.find((l) => l.trim()) || '').replace(/^\s*[-*]\s*/, '').trim();
+if (!m[1].trim()) die(`the CHANGELOG.md section for ${version} is empty: write what changed first`);
 
 // 2. tree state + release commit
 const dirty = git('status', '--porcelain').stdout.split(/\r?\n/).filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, ''));
@@ -48,7 +38,7 @@ const other = dirty.filter((f) => !/^(package\.json|CHANGELOG\.md|tasks\/)/.test
 if (other.length) die(`uncommitted changes besides the release files:\n  ${other.join('\n  ')}\ncommit them first`);
 const rel = dirty.filter((f) => /^(package\.json|CHANGELOG\.md)$/.test(f));
 if (rel.length) {
-  const subject = `release ${version}: ${first.replace(/\.$/, '')}`.slice(0, 120);
+  const subject = `release ${version}`;
   console.log(`ship: commit "${subject}"${dry ? ' (dry run, skipped)' : ''}`);
   if (!dry) {
     const a = git('add', '--', ...rel); const c = git('commit', '-qm', subject);

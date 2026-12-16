@@ -46,3 +46,11 @@ folder, registry or CodeArts config.
 1. Merge into `main`, run `npm run check`.
 2. `node tools/release.mjs <version>`, then fill the new `CHANGELOG.md` section.
 3. `node tools/ship.mjs [--push]`: commits the release, runs `check:full`, installs it locally.
+
+## Lane workspaces
+
+`ca workspace <repo> <task>` creates a local clone for a parallel lane.
+Use `ca workspace --land --squash <repo> <task>` to land its steps as one commit named
+after the task. Omit `--squash` to keep the step commits and merge branch history.
+Landing keeps the clone on failure. Commit staged changes first and keep both trees
+clean outside `tasks/`.
