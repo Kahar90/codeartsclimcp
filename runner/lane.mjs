@@ -188,19 +188,22 @@ export async function runLane(repoArg, task, opts = {}) {
   // Step reviews are an early warning, not the gate: they may use a faster model (STEP_REVIEW_MODEL env or brief line)
   // so they do not compete with the final review for the review model. The final review always uses REVIEW.
   const STEP_REVIEWER = (brief.match(/^\s*STEP_REVIEW_MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.stepReview || REVIEW;
-  registerModels([BUILD, FALLBACK, REVIEW, STEP_REVIEWER]);
-  const provider = providerIssue([BUILD, FALLBACK, REVIEW, STEP_REVIEWER]);
-  if (provider) die(provider.message);
-  // A model the MaaS key cannot see fails every turn with a 404: refuse before the server starts. An
-  // unreachable /models list is unknown, not missing, so the lane starts with a warning.
-  const modelIssue = await laneModelIssue([{ role: 'build', ref: BUILD }, { role: 'think fallback', ref: FALLBACK }, { role: 'review', ref: REVIEW }, { role: 'step review', ref: STEP_REVIEWER }]);
-  if (modelIssue.refuse) die(modelIssue.refuse);
-  if (modelIssue.warn) process.stderr.write(`warning: ${modelIssue.warn}\n`);
   // Step reviews are opt-in: a brief line `STEP_REVIEW: on` (or `off`) wins, then env STEP_REVIEW=1 (or 0).
   // Measured on bench M lanes: 1 useful verdict in 9 step reviews, at 43% of the fresh tokens (each was
   // aborted when the builder went idle and replayed over a growing range). The final review covers it all.
   const stepReviewLine = (brief.match(/^\s*STEP_REVIEW:\s*([\w-]+)/m) || [])[1];
   const STEP_REVIEW = !CFG.noReview && (stepReviewLine ? /^on$/i.test(stepReviewLine) : process.env.STEP_REVIEW === '1');
+  // The step-review model is registered and checked only when step reviews run: with them off (the
+  // default) a missing or unreachable step-review model must not stop the lane.
+  const laneModels = [{ role: 'build', ref: BUILD }, { role: 'think fallback', ref: FALLBACK }, { role: 'review', ref: REVIEW }, ...(STEP_REVIEW ? [{ role: 'step review', ref: STEP_REVIEWER }] : [])];
+  registerModels(laneModels.map((m) => m.ref));
+  const provider = providerIssue(laneModels.map((m) => m.ref));
+  if (provider) die(provider.message);
+  // A model the MaaS key cannot see fails every turn with a 404: refuse before the server starts. An
+  // unreachable /models list is unknown, not missing, so the lane starts with a warning.
+  const modelIssue = await laneModelIssue(laneModels);
+  if (modelIssue.refuse) die(modelIssue.refuse);
+  if (modelIssue.warn) process.stderr.write(`warning: ${modelIssue.warn}\n`);
   // REVIEW_FIXES: how many review-fix rounds a final "needs fixes" verdict may trigger in place. A brief
   // line wins over the env var; the default is 1 and 0 restores the old "end the lane" behaviour.
   const reviewFixesLine = (brief.match(/^\s*REVIEW_FIXES:\s*(\d+)/m) || [])[1];

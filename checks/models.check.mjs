@@ -69,7 +69,7 @@ rows = await doctorRows(docRepo, 'http://127.0.0.1:9/openai/v1');
 check('doctor, unreachable /models: one warn row, no fail', rows.length === 1 && rows[0].status === 'warn', JSON.stringify(rows));
 
 // ---- 3. ca lane ----
-async function lane(name, list, script = ['ok']) {
+async function lane(name, list, script = ['ok'], env = {}) {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
@@ -77,16 +77,22 @@ async function lane(name, list, script = ['ok']) {
   fs.writeFileSync(path.join(repo, 'tasks', 'probe.md'), 'Reply done.\n');
   const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
   g('init', '-q'); g('add', '-A'); g('-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init');
-  const r = await run(process.execPath, [CA, 'lane', repo, 'probe'], { cwd: repo, env: { ...base, MAAS_BASE_URL: list }, timeout: 100000 });
+  const r = await run(process.execPath, [CA, 'lane', repo, 'probe'], { cwd: repo, env: { ...base, MAAS_BASE_URL: list, ...env }, timeout: 100000 });
   const read = (f) => { try { return fs.readFileSync(path.join(repo, f), 'utf8'); } catch { return ''; } };
   let st = null; try { st = JSON.parse(read('tasks/probe.lane/state.json')); } catch {}
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), turns: read('fake-turns.log').split(/\r?\n/).filter(Boolean).length, state: !!st, st, summary: read('tasks/probe.lane/summary.md') };
 }
-const [renamed, live, offline, gone] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
-  () => lane('gone', stubUrl('live'), ['nomodel', 'ok'])]);
+// The step-review model only matters when step reviews are on (off by default since 0.13.0).
+const STEP_GONE = { STEP_REVIEW_MODEL: 'maas/deepseek-v4.1-flash-gone' };
+const [renamed, live, offline, gone, stepOff, stepOn] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
+  () => lane('gone', stubUrl('live'), ['nomodel', 'ok']),
+  () => lane('stepoff', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '' }),
+  () => lane('stepon', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '1' })]);
 check('lane, renamed list: refused with exit 1', renamed.code === 1, `${renamed.code} ${renamed.out.slice(-300)}`);
 check('lane, renamed list: no server started and no turn played', !/starting codearts server/.test(renamed.out) && !renamed.turns && !renamed.state, renamed.out.slice(-300));
-check('lane refusal names the build model and the closest ID', /build, think fallback, step review model maas\/deepseek-v4\.1-flash-1017 is not/.test(renamed.out) && /maas\/deepseek-v4\.1-flash-0901/.test(renamed.out), renamed.out.slice(-300));
+check('lane refusal names the build model and the closest ID, not the unused step-review model', /build, think fallback model maas\/deepseek-v4\.1-flash-1017 is not/.test(renamed.out) && /maas\/deepseek-v4\.1-flash-0901/.test(renamed.out), renamed.out.slice(-300));
+check('step reviews off: a missing step-review model does not stop the lane', stepOff.code === 0 && stepOff.turns >= 1 && !/step review model/.test(stepOff.out), `${stepOff.code} ${stepOff.out.slice(-300)}`);
+check('step reviews on (STEP_REVIEW=1): a missing step-review model refuses the lane', stepOn.code === 1 && !stepOn.turns && /step review model maas\/deepseek-v4\.1-flash-gone is not/.test(stepOn.out), `${stepOn.code} ${stepOn.out.slice(-300)}`);
 check('lane, live list: starts and finishes', live.code === 0 && live.turns === 1 && /DONE/.test(live.out), `${live.code} ${live.out.slice(-300)}`);
 // ---- 4. a model that disappears after the start: the provider's "does not exist" error ends the lane at once ----
 check('"model does not exist" ends the lane on attempt 1 with exit 1', gone.code === 1 && gone.turns === 1 && gone.st?.result === 'failed', `${gone.code} turns=${gone.turns} ${gone.st?.result} ${gone.out.slice(-300)}`);
