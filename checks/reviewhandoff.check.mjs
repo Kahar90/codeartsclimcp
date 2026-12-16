@@ -101,9 +101,11 @@ async function scenarioC() {
   return detached('stop', { script: ['commit:1+wait:7000+ok'], env: { FAKE_REVIEW_MS: '30000' } }, async (f) => { const t = Date.now(); await ca(f, ['stop', f.id]); return t; });
 }
 // D: a kick (mode turn) while the final review is pending must reach the SAME reviewer session and the
-// lane must still finish ready.
+// lane must still finish ready. The builder wraps up for 9 s after its commit while the speculative review
+// runs; the review takes 16 s, so it is still pending when the kick lands on a loaded machine (8 s raced the
+// wrap-up and lost under load).
 async function scenarioD() {
-  return detached('kick', { script: ['commit:1+wait:9000+ok'], env: { FAKE_REVIEW_MS: '8000' } }, async (f) => { const t = Date.now(); await ca(f, ['kick', f.id, 'reviewkicknote']); return t; });
+  return detached('kick', { script: ['commit:1+wait:9000+ok'], env: { FAKE_REVIEW_MS: '16000' } }, async (f) => { const t = Date.now(); await ca(f, ['kick', f.id, 'reviewkicknote']); return t; });
 }
 try {
   // Each scenario gets its own fixture repo (they may share the registry), so they run through pool(4, ...)

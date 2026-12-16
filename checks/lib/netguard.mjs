@@ -9,7 +9,6 @@ function refuse(socket, host) {
   const log = process.env.CA_NETGUARD_LOG;
   const line = `${new Date().toISOString()} pid ${process.pid} ${host} ${process.argv.slice(1).join(' ').slice(0, 200)}\n`;
   if (log) { try { fs.appendFileSync(log, line); } catch {} }
-  process.stderr.write(`netguard: refused a connection to ${host} (checks run offline; CA_CHECK_NETWORK=1 opts in)\n`);
   socket.destroy(new Error(`netguard: checks may not reach ${host}`));
 }
 if (process.env.CA_CHECK_NETWORK !== '1') {
