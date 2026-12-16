@@ -404,6 +404,8 @@ export function briefWarningsFor(repo, task) {
 export function briefWarningText(w) {
   if (w.kind === 'protected-dependent') return `${w.file} is protected by a rule ("${w.rule}") but the brief changes ${(w.references || []).join(', ')}, which that file names`;
   if (w.kind === 'missing-check-file') return `a CHECK line runs ${w.file}, which is not a file in the repo`;
+  if (w.kind === 'weak-check') return `CHECK "${w.file}" cannot catch a wrong step: ${w.why}. Use a test that fails before the change`;
+  if (w.kind === 'no-check') return 'the brief has steps but no CHECK line, so the gate passes whatever is built';
   return `${w.kind}: ${w.file}`;
 }
 
