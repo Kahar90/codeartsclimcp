@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // tools/bench.mjs: time the lead's real loop on a fixed task, so speed claims are measured, not guessed.
-//   node tools/bench.mjs --label <name> [--route B|C] [--workload S|M] [--runs 2] [--ca <path to ca.mjs>] [--fixes 2]
+//   node tools/bench.mjs --label <name> [--route B|C|D] [--workload S|M] [--runs 2] [--ca <path to ca.mjs>] [--fixes 2]
 //                        [--env K=V ...] [--e2-line "<brief line>"|none] [--fake [scenario ...]] [--results <file>]
 //                        [--variant <name>]
 // --variant names what is being compared (a runner version, a setting) and is recorded in each row; it defaults
@@ -11,7 +11,9 @@
 // lead's acceptance tests as CHECK lines (S copies bench/accept/S.check.mjs in as checks/accept.check.mjs; M's
 // brief already checks its contract) and adds the runner's own brief lines: HANDTEST: off (E1, the builder rule
 // lives in the runner) and the E2 line, COMMIT: runner by default (the runner commits). --e2-line replaces that
-// line; --e2-line none drops it (route C without E2).
+// line; --e2-line none drops it (route C without E2). D is route C with HANDTEST: batch in place of off (one
+// throwaway edge-case script once every CHECK passes) and without C's checks/ scope line, since batch adds no
+// test files; --e2-line applies to it the same way.
 // Each run copies the fixture into <tmp>/ca-bench/<label>-<i>-<stamp> (or $CA_BENCH_DIR), commits it, and runs
 // `ca lane <dir> <task>` (runs in parallel, like real lanes). Then it does what the lead does: while the lane ends
 // without VERDICT ready or a CHECK line fails when rerun here, it writes tasks/<task>-fix<k>.md with the reviewer's
@@ -36,20 +38,25 @@ const WORKLOADS = {
   M: { fixture: 'bench/fixture', task: 'notes', scope: ['server.mjs', 'data/', '.gitignore'], only: 'Only touch server.mjs and .gitignore.', accept: null },
   S: { fixture: 'bench/fixture-s', task: 'usage', scope: ['usage.mjs'], only: 'Only touch usage.mjs.', accept: { from: 'bench/accept/S.check.mjs', to: 'checks/accept.check.mjs' } },
 };
-// Route C's brief lines. HANDTEST: off gives the builder the E1 rule (runner/briefmode.mjs); the scope line lets
-// the test files that rule invites under checks/ pass the workload's file limit.
-const E1_LINES = ['HANDTEST: off', 'Scope: new test files under checks/ are allowed (the one exception to the file limits above).'];
+// Each route's own brief lines, before the E2 line. Route C: HANDTEST: off gives the builder the E1 rule
+// (runner/briefmode.mjs); the scope line lets the test files that rule invites under checks/ pass the workload's
+// file limit. Route D: HANDTEST: batch. Every route but B also lists the acceptance test as a CHECK line.
+const ROUTE_LINES = {
+  B: null,
+  C: ['HANDTEST: off', 'Scope: new test files under checks/ are allowed (the one exception to the file limits above).'],
+  D: ['HANDTEST: batch'],
+};
 
 const argv = process.argv.slice(2);
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const fail = (m) => { console.error(m); process.exit(2); };
-const label = opt('--label'); if (!label) fail('usage: node tools/bench.mjs --label <name> [--route B|C] [--workload S|M] [--runs N] [--ca <ca.mjs>] [--fixes N] [--env K=V ...] [--e2-line "<line>"] [--fake [scenario ...]] [--results <file>] [--variant <name>]');
-const route = opt('--route', 'B'); if (!['B', 'C'].includes(route)) fail(`unknown route ${route} (B or C)`);
+const label = opt('--label'); if (!label) fail('usage: node tools/bench.mjs --label <name> [--route B|C|D] [--workload S|M] [--runs N] [--ca <ca.mjs>] [--fixes N] [--env K=V ...] [--e2-line "<line>"] [--fake [scenario ...]] [--results <file>] [--variant <name>]');
+const route = opt('--route', 'B'); if (!(route in ROUTE_LINES)) fail(`unknown route ${route} (${Object.keys(ROUTE_LINES).join(', ')})`);
 const variant = opt('--variant', route); if (!variant || variant.startsWith('--')) fail('--variant takes a name');
 const workload = opt('--workload', 'M'); const W = WORKLOADS[workload]; if (!W) fail(`unknown workload ${workload} (${Object.keys(WORKLOADS).join(' or ')})`);
-const e2Opt = opt('--e2-line', null); if (e2Opt != null && route !== 'C') fail('--e2-line applies to route C only');
-const e2Line = route !== 'C' || e2Opt === 'none' || e2Opt === '' ? null : (e2Opt ?? 'COMMIT: runner');
-const routeLines = route === 'C' ? [...E1_LINES, ...(e2Line ? [e2Line] : [])] : [];
+const e2Opt = opt('--e2-line', null); if (e2Opt != null && route === 'B') fail('--e2-line does not apply to route B');
+const e2Line = route === 'B' || e2Opt === 'none' || e2Opt === '' ? null : (e2Opt ?? 'COMMIT: runner');
+const routeLines = route === 'B' ? [] : [...ROUTE_LINES[route], ...(e2Line ? [e2Line] : [])];
 const fakeAt = argv.indexOf('--fake');
 const fake = fakeAt < 0 ? null : (() => { const s = []; for (let i = fakeAt + 1; i < argv.length && !argv[i].startsWith('--'); i++) s.push(argv[i]); return s.length ? s : [`write:${W.scope[0]}=// fake\n+commit:1`, 'ok']; })();
 const runs = Number(opt('--runs', '2'));
@@ -74,7 +81,7 @@ function fakeEnv() {
     CA_NO_UPDATE_CHECK: '1', STEP_REVIEW: '0', FAKE_REVIEW_MS: '600', FAKE_STEP_GAP_MS: '300', STALL_S: '60', THINK_S: '0', LANE_TIMEOUT: '240' };
 }
 
-// The route's brief: the workload's brief (route B), plus the acceptance CHECK and the route's lines (C).
+// The route's brief: the workload's brief (route B), plus the acceptance CHECK and the route's lines (C, D).
 function routeBrief(briefB) {
   if (route === 'B') return briefB;
   const lines = [...(W.accept ? [`CHECK: node ${W.accept.to}`] : []), ...routeLines];
@@ -88,7 +95,7 @@ function prepare(i) {
   const briefFile = path.join(dir, 'tasks', `${W.task}.md`);
   const brief = routeBrief(fs.readFileSync(briefFile, 'utf8'));
   fs.writeFileSync(briefFile, brief);
-  if (route === 'C' && W.accept) { fs.mkdirSync(path.dirname(path.join(dir, W.accept.to)), { recursive: true }); fs.copyFileSync(path.join(ROOT, W.accept.from), path.join(dir, W.accept.to)); }
+  if (route !== 'B' && W.accept) { fs.mkdirSync(path.dirname(path.join(dir, W.accept.to)), { recursive: true }); fs.copyFileSync(path.join(ROOT, W.accept.from), path.join(dir, W.accept.to)); }
   if (fake) {
     // `serve` loads the CJS fake by dynamic import, so it runs whether the fixture's package.json says module or not.
     fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(dir, 'fake-codearts.cjs'));
@@ -164,7 +171,7 @@ async function runOne(i, env) {
     l = await lane(dir, `${W.task}-fix${k}`, env); lanes.push(l); ck = runChecks(dir, checks);
   }
   const wallMs = Date.now() - t0;
-  const visible = W.accept && route === 'C' ? [W.accept.to] : [];
+  const visible = W.accept && route !== 'B' ? [W.accept.to] : [];
   const turns = lanes.flatMap((x) => x.profile?.turns || []);
   const { roles, tags } = summarize(turns);
   const fresh = (f) => Object.values(roles).reduce((a, r) => (r[f] == null ? a : (a ?? 0) + r[f]), null);

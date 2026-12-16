@@ -35,6 +35,8 @@ node tools/bench-report.mjs --label '^v-' --compare v0.13.0,v0.12.0
 
 Route C appends the runner's own brief lines: `HANDTEST: off` (E1: the runner tells the builder to stop once every CHECK passes, not to hand-test, and to add any extra case as a test file) and `COMMIT: runner` (E2: the runner commits each step once its CHECK lines pass). The rule text lives in `runner/briefmode.mjs`, not in the bench. A scope line puts new files under `checks/` in scope, for route C only. Changing a visible check file is out of scope on every route.
 
+Route D is route C with `HANDTEST: batch` in place of `HANDTEST: off`: once every CHECK passes, the builder writes one throwaway script for the edge cases the brief's rules imply, runs it once, fixes what fails and deletes it. It has no `checks/` scope line, because batch adds no test files. Compare it with `node tools/bench-report.mjs --compare D,C` (or `D,B`).
+
 The hidden suites were written from the request text alone and committed before anyone read `verify.mjs` or `api.check.mjs`. They live in `bench/hidden/`, which bench never copies into a lane, and run only after the lead's fix loop ends.
 
 ## Metrics, one row per run

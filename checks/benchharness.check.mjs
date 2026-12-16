@@ -5,7 +5,7 @@
 //   B. Token fields a provider does not report stay unknown (null, "?"), never zero.
 //   C. bench-report applies the section 5 rule to a synthetic results file: adopt, reject on a hidden-rate drop,
 //      reject on a new out-of-scope file, insufficient without route C; legacy and fake rows are skipped.
-//   D. One fake-server bench run of route C on workload S: the brief gains the acceptance CHECK, the builder rule
+//   D. One fake-server bench run of route C (and one of route D) on workload S: the brief gains the acceptance CHECK, the builder rule
 //      and the E2 line, the acceptance file is in the lane and the hidden suite is not, and the row is complete.
 //   E. bench-report --compare <candidate>,<baseline> groups by variant (a row without one counts as its route),
 //      applies the same rule and decision text per workload and overall; bench --variant records the name and a
@@ -105,6 +105,14 @@ const out2 = path.join(tmp, 'results-variant.jsonl');
 const r2 = node(['tools/bench.mjs', '--label', 'hv', '--route', 'B', '--variant', 'v13-probe', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--results', out2], { env: { ...process.env, CA_BENCH_DIR: bdir } });
 let v2 = {}; try { v2 = JSON.parse(fs.readFileSync(out2, 'utf8').trim().split('\n')[0]); } catch {}
 check('bench --variant records the name in the row', v2.variant === 'v13-probe' && v2.route === 'B', (r2.stdout + r2.stderr).slice(-300));
+// Route D: route C's acceptance CHECK and E2 line, with HANDTEST: batch in place of off and no checks/ scope line.
+const out3 = path.join(tmp, 'results-d.jsonl');
+const r3 = node(['tools/bench.mjs', '--label', 'hd', '--route', 'D', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--results', out3], { env: { ...process.env, CA_BENCH_DIR: bdir } });
+let d3 = {}; try { d3 = JSON.parse(fs.readFileSync(out3, 'utf8').trim().split('\n')[0]); } catch {}
+const briefD = (() => { try { return fs.readFileSync(path.join(d3.dir, 'tasks', 'usage.md'), 'utf8'); } catch { return ''; } })();
+check('route D writes a row with route and variant D', d3.route === 'D' && d3.variant === 'D' && d3.fake === true, (r3.stdout + r3.stderr).slice(-300));
+check('route D adds the acceptance CHECK, HANDTEST: batch and COMMIT: runner, without HANDTEST: off or the checks/ scope line', /CHECK: node smoke\.mjs\r?\nCHECK: node checks\/accept\.check\.mjs/.test(briefD) && /^HANDTEST: batch$/m.test(briefD) && /^COMMIT: runner$/m.test(briefD) && !/HANDTEST: off/.test(briefD) && !/new test files under checks/.test(briefD), briefD.slice(-300));
+check('route D copies the acceptance file into the lane', !!d3.dir && fs.existsSync(path.join(d3.dir, 'checks', 'accept.check.mjs')));
 check('the row carries the hidden result, scope and fix rounds', d.hidden?.total === 25 && JSON.stringify(d.outOfScope) === '["page1.html"]' && d.fixRounds === 3 && d.wallMs > 0, JSON.stringify({ h: d.hidden?.total, o: d.outOfScope, f: d.fixRounds }));
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
