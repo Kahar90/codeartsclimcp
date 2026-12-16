@@ -227,16 +227,22 @@ export const splitModel = (m) => { const i = m.indexOf('/'); return { providerID
 export const PLANS = path.join(REG, 'plans');
 // A plan with status done or closed is closed (never appended to, only archived and replaced).
 export const planClosed = (p) => !!(p && /^(done|closed|abandoned|cancell?ed)$/i.test(p.status || ''));
-// The dashboard answers /api/plans, /api/lanes and /api/overview every 2 s and maps a view over every plan and
-// lane, so lanes() and plans() must run once per poll, not once per plan or per lane. The request handler sets
-// reqSnap at the start of a request and the snapshot goes stale on the next one; outside the dashboard it stays
-// null and every call reads live, so CLI commands behave exactly as before.
+// The dashboard and a few CLI commands list every lane and plan: cache lanes() and plans() for one
+// request or command, then restore the previous scope. Outside a scope every call reads live.
 let reqSnap = null;
 export function setReqSnap(v) { reqSnap = v; }
-export function lanesSnapshot() { if (!reqSnap) return lanes(); if (!reqSnap.lanes) reqSnap.lanes = lanes(); return reqSnap.lanes; }
-export function plansSnapshot() { if (!reqSnap) return plans(); if (!reqSnap.plans) reqSnap.plans = plans(); return reqSnap.plans; }
-// planView needs one id -> lane lookup; build it once per request instead of once per plan.
-export function laneIndex() { if (!reqSnap) return new Map(lanes().map((l) => [l.id, l])); const ls = lanesSnapshot(); if (!reqSnap.laneIndex) reqSnap.laneIndex = new Map(ls.map((l) => [l.id, l])); return reqSnap.laneIndex; }
+export function withRegistrySnapshot(fn) {
+  const prev = reqSnap; reqSnap = {};
+  try { return fn(); }
+  finally { reqSnap = prev; }
+}
+export function lanesSnapshot() { if (!reqSnap) return lanes(); return (reqSnap.lanes ||= lanes()); }
+export function plansSnapshot() { if (!reqSnap) return plans(); return (reqSnap.plans ||= plans()); }
+export function laneIndex() {
+  if (!reqSnap) return new Map(lanes().map((l) => [l.id, l]));
+  const ls = lanesSnapshot();
+  return (reqSnap.laneIndex ||= new Map(ls.map((l) => [l.id, l])));
+}
 export function lanes() {
   let files = []; try { files = fs.readdirSync(REG).filter((f) => f.endsWith('.json')); } catch {}
   // Skip non-lane json in the registry (acks.json): a registration always carries a string dir.
@@ -372,8 +378,13 @@ export const projectCache = new Map();
 export function projectOf(repo) {
   if (projectCache.has(repo)) return projectCache.get(repo);
   let main = repo;
-  const out = git(repo, 'rev-parse', '--git-common-dir');
-  if (out && path.basename(path.resolve(repo, out)).toLowerCase() === '.git') main = path.dirname(path.resolve(repo, out));
+  let ordinary = false;
+  try { ordinary = fs.statSync(path.join(repo, '.git')).isDirectory(); } catch {}
+  if (ordinary || !fs.existsSync(repo)) main = path.resolve(repo);
+  else {
+    const out = git(repo, 'rev-parse', '--git-common-dir');
+    if (out && path.basename(path.resolve(repo, out)).toLowerCase() === '.git') main = path.dirname(path.resolve(repo, out));
+  }
   const v = { key: main, name: path.basename(main) };
   projectCache.set(repo, v);
   return v;
