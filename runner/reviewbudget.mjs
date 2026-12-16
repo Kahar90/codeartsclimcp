@@ -19,7 +19,7 @@
 
 // The peers that currently reserve `model` from this lane: the array is bounded by the caller's
 // lane list and is exposed so a deferred review can publish a bounded, human-readable reason.
-const quotaModel = (model) => model === 'maas/deepseek-v4.1-flash-fast' ? 'maas/deepseek-v4.1-flash' : model;
+const quotaModel = (model) => model === 'maas/deepseek-v4.1-flash-fast' ? 'maas/deepseek-v4.1-flash-1017' : model;
 export function stepReviewBlockers({ model, selfId, lanes } = {}) {
   const wanted = String(model || '');
   if (!wanted || !Array.isArray(lanes)) return [];

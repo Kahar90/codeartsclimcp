@@ -62,7 +62,7 @@ print a machine-readable line: `CA_RESULT {"lane":..,"result":..,"verdict":..,"e
 
 ## Models
 
-- With a MaaS key: builder `maas/deepseek-v4.1-flash` (default for every lane, UI and 8-step lanes
+- With a MaaS key: builder `maas/deepseek-v4.1-flash-1017` (default for every lane, UI and 8-step lanes
   included), reviewer `maas/glm-5.3`. GLM 5.3 builds only very complex lanes (many files across
   modules, long context, hard design reasoning). After 2 thinking stalls the runner switches a
   stuck builder to flash (brief line `FALLBACK_MODEL:`, env `THINK_FALLBACK_MODEL`, `none` disables).

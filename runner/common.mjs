@@ -25,17 +25,17 @@ export const num = (k, d) => (process.env[k] ? Number(process.env[k]) : d);
 export const HAS_MAAS = () => !!userEnv('MAAS_API_KEY');
 export const CFG = {
   // Default: MaaS (flash builds, GLM 5.3 reviews). Without MAAS_API_KEY: CodeArts quota models.
-  get build() { return process.env.BUILD_MODEL || (HAS_MAAS() ? 'maas/deepseek-v4.1-flash' : 'huaweicloud-maas/GLM-5.2'); },
+  get build() { return process.env.BUILD_MODEL || (HAS_MAAS() ? 'maas/deepseek-v4.1-flash-1017' : 'huaweicloud-maas/GLM-5.2'); },
   get review() { return process.env.REVIEW_MODEL || (HAS_MAAS() ? 'maas/glm-5.3' : 'huaweicloud-maas/GLM-5.1'); },
   // Step reviews are an early warning (the final review is the gate): on MaaS they use fast flash so they do not
   // compete with the final review for GLM. Measured under load: 7.2 to 9.8 min lanes vs 4.1 to 13.1 with GLM step reviews.
-  get stepReview() { return process.env.STEP_REVIEW_MODEL || (HAS_MAAS() ? 'maas/deepseek-v4.1-flash' : ''); },
+  get stepReview() { return process.env.STEP_REVIEW_MODEL || (HAS_MAAS() ? 'maas/deepseek-v4.1-flash-1017' : ''); },
   stall: num('STALL_S', 240),          // model silent this long while busy -> abort + resume
   toolStall: num('TOOL_STALL_S', 900), // one tool call running this long -> abort + resume
   think: num('THINK_S', 480),
   // After 2 thinking stalls in a build or fix phase, switch the builder to this model (same session, context kept).
   // GLM 5.3 got stuck re-planning big existing UI files twice; flash finished both lanes. '' or 'none' disables.
-  get thinkFallback() { return process.env.THINK_FALLBACK_MODEL ?? (HAS_MAAS() ? 'maas/deepseek-v4.1-flash' : ''); },          // busy this long with no tool call or answer text -> abort + nudge
+  get thinkFallback() { return process.env.THINK_FALLBACK_MODEL ?? (HAS_MAAS() ? 'maas/deepseek-v4.1-flash-1017' : ''); },          // busy this long with no tool call or answer text -> abort + nudge
   retries: num('MAX_RETRIES', 3),      // interruptions (stall, transport, crash) per phase
   rateWait: num('RATE_WAIT_S', 1800),  // total time a phase may wait out model rate limits (not counted as retries)
   rateBackoff: num('RATE_BACKOFF_S', 45), // first rate-limit wait, doubles per hit, capped at 300 s
@@ -166,10 +166,10 @@ export function writeProbe(repo) {
 export const MAAS_URL = process.env.MAAS_BASE_URL || 'https://api-ap-southeast-1.modelarts-maas.com/openai/v1';
 export const MAAS_MODELS = {
   'glm-5.3': { name: 'GLM 5.3 (MaaS)', reasoning: true, limit: { context: 200000, output: 65536 } },
-  'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash (MaaS)', reasoning: true, limit: { context: 200000, output: 65536 } },
+  'deepseek-v4.1-flash-1017': { name: 'DeepSeek V4.1 Flash (MaaS)', reasoning: true, limit: { context: 200000, output: 65536 } },
   'glm-5.2': { name: 'GLM 5.2 (MaaS)', reasoning: true, limit: { context: 200000, output: 65536 } },
   // The same flash model with thinking turned off: about half the latency per model call.
-  'deepseek-v4.1-flash-fast': { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash, no thinking (MaaS)', reasoning: false, options: { thinking: { type: 'disabled' } }, limit: { context: 200000, output: 65536 } },
+  'deepseek-v4.1-flash-fast': { id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash, no thinking (MaaS)', reasoning: false, options: { thinking: { type: 'disabled' } }, limit: { context: 200000, output: 65536 } },
 };
 const MODEL_ENV = ['BUILD_MODEL', 'REVIEW_MODEL', 'STEP_REVIEW_MODEL', 'THINK_FALLBACK_MODEL'];
 const registeredModels = new Set();

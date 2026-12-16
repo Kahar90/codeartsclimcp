@@ -77,7 +77,7 @@ Two sets of models are involved; they are independent.
 - **Your model (the lead):** any model your harness runs. It only plans, writes briefs and
   reads summaries, so a small context is enough.
 - **The worker models (CodeArts):**
-  - with `MAAS_API_KEY`: builder `maas/deepseek-v4.1-flash` (default for every lane, UI and
+  - with `MAAS_API_KEY`: builder `maas/deepseek-v4.1-flash-1017` (default for every lane, UI and
     8-step lanes included), reviewer `maas/glm-5.3`. Use GLM 5.3 as the builder only for very
     complex lanes: many files across modules, long context, hard design reasoning. After 2
     thinking stalls the runner switches a stuck builder to flash (`FALLBACK_MODEL:`);

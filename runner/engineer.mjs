@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import authCmd from './auth.mjs';
 import { laneRow, laneStatusOf, printRows, statusRow, updateNotice } from './commands.mjs';
 import { EXE, HERE, INSTALL_HINT, SETTINGS, SKILL, alive, briefWarningLines, briefWarningsFor, caEnv, dashUrl, die, dur, findLane, git, health, hhmmss, laneId, now, oneLine, readJSON, resultOf, sleep, stepProgress, userEnv, workerShell, writeProbe } from './common.mjs';
+import { briefModels, compareModels, configModels, fetchMaasModels, maasApiId, missingMessage } from './modelcheck.mjs';
 import { tokenTotal } from './tokens.mjs';
 
 // ---------- engineer workflow: setup, wait, summary, init, doctor ----------
@@ -308,6 +309,18 @@ export async function doctorData(repoArg) {
 
   add('maas key', userEnv('MAAS_API_KEY') ? 'ok' : 'warn', userEnv('MAAS_API_KEY') ? 'set' : 'not set, falls back to CodeArts quota models',
     userEnv('MAAS_API_KEY') ? '' : 'ca auth --force adds MAAS_API_KEY for the MaaS models');
+
+  // Every configured maas/ model (env defaults and the repo's brief lines) must be in the key's /models list.
+  const wanted = [...configModels(), ...briefModels(repo)].filter((m) => maasApiId(m.ref));
+  if (wanted.length && userEnv('MAAS_API_KEY')) {
+    const list = await fetchMaasModels();
+    if (!list.ok) add('maas models', 'warn', `could not fetch the /models list (${list.reason})`, 'check the network, or ca auth --force if the key was rejected; lanes still start');
+    else for (const m of compareModels(wanted, list.ids)) {
+      const name = `model ${m.role}${m.brief ? ` (${m.brief})` : ''}`;
+      const fix = m.brief ? `change the ${m.line}: line in ${m.brief} to maas/${m.closest}` : `set ${m.env}=maas/${m.closest}`;
+      add(name, m.listed ? 'ok' : 'fail', m.listed ? `${m.ref} is available` : missingMessage(m), m.listed || !m.closest ? '' : fix);
+    }
+  }
 
   const g = spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true });
   add('git', g.status === 0 ? 'ok' : 'fail', oneLine(((g.stdout || '') + (g.stderr || '')).trim(), 120) || 'git not found', g.status === 0 ? '' : 'install git');

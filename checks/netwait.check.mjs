@@ -70,11 +70,11 @@ if (fn('detectSleep')) {
 }
 if (fn('parseLimits') && fn('laneSlots')) {
   const L = m.parseLimits('');
-  check('parseLimits default: glm models 3, other models 4', L.limitFor('maas/glm-5.3') === 3 && L.limitFor('maas/glm-5.2') === 3 && L.limitFor('maas/deepseek-v4.1-flash') === 4 && L.limitFor('huaweicloud-maas/GLM-5.2') === 3, JSON.stringify([L.limitFor('maas/glm-5.3'), L.limitFor('maas/deepseek-v4.1-flash')]));
+  check('parseLimits default: glm models 3, other models 4', L.limitFor('maas/glm-5.3') === 3 && L.limitFor('maas/glm-5.2') === 3 && L.limitFor('maas/deepseek-v4.1-flash-1017') === 4 && L.limitFor('huaweicloud-maas/GLM-5.2') === 3, JSON.stringify([L.limitFor('maas/glm-5.3'), L.limitFor('maas/deepseek-v4.1-flash-1017')]));
   const L2 = m.parseLimits('maas/glm-5.3=1,default=2');
-  check('parseLimits env override: per model and default', L2.limitFor('maas/glm-5.3') === 1 && L2.limitFor('maas/deepseek-v4.1-flash') === 2);
+  check('parseLimits env override: per model and default', L2.limitFor('maas/glm-5.3') === 1 && L2.limitFor('maas/deepseek-v4.1-flash-1017') === 2);
   check('parseLimits: 0 or "off" disables the cap', m.parseLimits('default=0').limitFor('x/y') === Infinity && m.parseLimits('off').limitFor('maas/glm-5.3') === Infinity);
-  let s = m.laneSlots({ model: 'maas/glm-5.3', running: ['maas/glm-5.3', 'maas/glm-5.3', 'maas/deepseek-v4.1-flash'], limits: L });
+  let s = m.laneSlots({ model: 'maas/glm-5.3', running: ['maas/glm-5.3', 'maas/glm-5.3', 'maas/deepseek-v4.1-flash-1017'], limits: L });
   check('laneSlots: 2 glm lanes running, limit 3: a slot is free', s.ok === true, JSON.stringify(s));
   s = m.laneSlots({ model: 'maas/glm-5.3', running: ['maas/glm-5.3', 'maas/glm-5.3', 'maas/glm-5.3'], limits: L });
   check('laneSlots: 3 glm lanes running: wait, with a readable reason', s.ok === false && /3/.test(s.reason) && /glm-5\.3/.test(s.reason), JSON.stringify(s));

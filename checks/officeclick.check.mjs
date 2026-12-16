@@ -24,7 +24,7 @@ const repo = path.join(tmp, 'click-repo'); const t = Date.now();
 const ids = [];
 ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'].forEach((task, i) => {
   const dir = path.join(repo, 'tasks', `${task}.lane`); fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pid: 999999, startedAt: t - 600000 - i * 1000, finishedAt: t - 60000, lastEventAt: t - 60000, phase: 'finished', result: 'done', verdict: 'ready', exitCode: 0, busy: false, activity: 'done', steps: 3, commits: 1, stepList: [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }], commitLog: [], tokens: { input: 1000, output: 100 }, steers: [], interruptions: [], gates: [], permissions: [], outside: [], errors: [], models: { build: 'maas/deepseek-v4.1-flash' } }));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pid: 999999, startedAt: t - 600000 - i * 1000, finishedAt: t - 60000, lastEventAt: t - 60000, phase: 'finished', result: 'done', verdict: 'ready', exitCode: 0, busy: false, activity: 'done', steps: 3, commits: 1, stepList: [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }], commitLog: [], tokens: { input: 1000, output: 100 }, steers: [], interruptions: [], gates: [], permissions: [], outside: [], errors: [], models: { build: 'maas/deepseek-v4.1-flash-1017' } }));
   fs.writeFileSync(path.join(dir, 'live.log'), 'x\n');
   const id = `click-repo--${task}`; ids.push(id);
   fs.writeFileSync(path.join(reg, `${id}.json`), JSON.stringify({ id, dir, repo, task }));

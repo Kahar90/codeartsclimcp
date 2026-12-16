@@ -23,7 +23,7 @@ const noMutationAllow = (perm) => perm && REVIEW_ROLE_MUTATION_TOOLS.every((t) =
 const base = {
   provider: { fixture: { npm: '@ai-sdk/openai-compatible', options: { apiKey: 'fixture-only' }, models: { 'glm-5.3': {} } } },
   agent: {
-    build: { prompt: 'builder unchanged', model: 'maas/deepseek-v4.1-flash' },
+    build: { prompt: 'builder unchanged', model: 'maas/deepseek-v4.1-flash-1017' },
     plan: { model: 'maas/glm-5.3', options: { reasoning: true }, permission: { read: 'allow', edit: 'deny', bash: 'ask' } },
   },
 };

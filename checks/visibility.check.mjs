@@ -25,7 +25,7 @@ const reg = path.join(tmp, 'registry'); fs.mkdirSync(reg);
 const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 const lane = (project, task, st) => {
   const repo = path.join(tmp, project); const dir = path.join(repo, 'tasks', `${task}.lane`); fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ steps: 3, commits: 1, stepList: [], commitLog: [], tokens: { input: 1000, output: 100 }, steers: [], interruptions: [], gates: [], permissions: [], outside: [], errors: [], models: { build: 'maas/deepseek-v4.1-flash' }, ...st }));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ steps: 3, commits: 1, stepList: [], commitLog: [], tokens: { input: 1000, output: 100 }, steers: [], interruptions: [], gates: [], permissions: [], outside: [], errors: [], models: { build: 'maas/deepseek-v4.1-flash-1017' }, ...st }));
   fs.writeFileSync(path.join(dir, 'live.log'), 'x\n');
   fs.writeFileSync(path.join(reg, `${project}--${task}.json`), JSON.stringify({ id: `${project}--${task}`, dir, repo, task }));
   return repo;

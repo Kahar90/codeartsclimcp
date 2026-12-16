@@ -10,6 +10,7 @@ import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
+import { laneModelIssue } from './modelcheck.mjs';
 import { classifySignal, directCheckInvocation, noteFailure, toolFailureText, toolKey, uncommittedSteps, writeFirstNudge, writeFirstText, READ_TOOLS, REPEAT_FAIL, SANDBOX_CHECK, WRITE_TOOLS } from './signals.mjs';
 import { detectSleep, isNetworkError, laneSlots, parseLimits, waitOnline } from './netwait.mjs';
 import { ensurePlan, laneAlreadyPlanned } from './plan.mjs';
@@ -177,6 +178,11 @@ export async function runLane(repoArg, task, opts = {}) {
   registerModels([BUILD, FALLBACK, REVIEW, STEP_REVIEWER]);
   const provider = providerIssue([BUILD, FALLBACK, REVIEW, STEP_REVIEWER]);
   if (provider) die(provider.message);
+  // A model the MaaS key cannot see fails every turn with a 404: refuse before the server starts. An
+  // unreachable /models list is unknown, not missing, so the lane starts with a warning.
+  const modelIssue = await laneModelIssue([{ role: 'build', ref: BUILD }, { role: 'think fallback', ref: FALLBACK }, { role: 'review', ref: REVIEW }, { role: 'step review', ref: STEP_REVIEWER }]);
+  if (modelIssue.refuse) die(modelIssue.refuse);
+  if (modelIssue.warn) process.stderr.write(`warning: ${modelIssue.warn}\n`);
   const stepReviewLine = (brief.match(/^\s*STEP_REVIEW:\s*([\w-]+)/m) || [])[1];
   const STEP_REVIEW = process.env.STEP_REVIEW !== '0' && !/^off$/i.test(stepReviewLine || '') && !CFG.noReview;
   // REVIEW_FIXES: how many review-fix rounds a final "needs fixes" verdict may trigger in place. A brief

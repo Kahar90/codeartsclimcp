@@ -26,7 +26,7 @@ if (typeof ap === 'function') {
   const a = ap({ model: 'huaweicloud-maas/GLM-5.2', error: 'Backend service unavailable (HTTP 503, url: snap-access.ap-southeast-1.myhuaweicloud.com). Please try again later.', serverLog: badSrv });
   check('AK/SK: sign-in error in the server log + 503 -> aksk', a && a.key === 'aksk', JSON.stringify(a));
   check('AK/SK message names the keys and ca auth --force', a && /AK\/SK/.test(a.message) && /ca auth --force/.test(a.message), a && a.message);
-  const b = ap({ model: 'maas/deepseek-v4.1-flash', error: 'APIError: Invalid authorization header.', serverLog: okSrv });
+  const b = ap({ model: 'maas/deepseek-v4.1-flash-1017', error: 'APIError: Invalid authorization header.', serverLog: okSrv });
   check('MaaS: invalid authorization header on a maas/ model -> maas', b && b.key === 'maas' && /MaaS API key/.test(b.message) && /ca auth --force/.test(b.message), JSON.stringify(b));
   const c = ap({ model: 'huaweicloud-maas/GLM-5.2', error: 'Backend service unavailable (HTTP 503)', serverLog: okSrv });
   check('plain 503 with a clean server log -> null (real outage, keep retrying)', c === null, JSON.stringify(c));

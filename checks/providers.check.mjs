@@ -68,7 +68,7 @@ run({
   MAAS_API_KEY: 'example-maas-only',
   CA_CUSTOM_BASE_URL: 'ftp://example.invalid/v1',
   CA_CUSTOM_API_KEY: 'example-custom-only',
-  BUILD_MODEL: 'maas/deepseek-v4.1-flash',
+  BUILD_MODEL: 'maas/deepseek-v4.1-flash-1017',
   REVIEW_MODEL: 'maas/glm-5.3',
 }, `
 assert.equal(providerIssue(), null);
@@ -128,12 +128,12 @@ assert.equal(await defaultProbe('custom/missing-key'), false);
 
 run({
   MAAS_API_KEY: 'example-maas-only',
-  BUILD_MODEL: 'maas/deepseek-v4.1-flash',
+  BUILD_MODEL: 'maas/deepseek-v4.1-flash-1017',
   REVIEW_MODEL: 'maas/glm-5.3',
 }, `
 const env = caEnv();
 const p = JSON.parse(env.OPENCODE_CONFIG_CONTENT).provider;
-assert.ok(p.maas.models['deepseek-v4.1-flash']);
+assert.ok(p.maas.models['deepseek-v4.1-flash-1017']);
 assert.equal(p.custom, undefined);
 assert.equal(env.CUSTOM_PROVIDER_KEYS, 'maas');
 `);
