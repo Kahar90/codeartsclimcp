@@ -3,6 +3,7 @@
 // used (it runs inside the worker sandbox). Covers the profile off/on paths, explicit caller
 // denies, the per-server cache and its reset on restart, malformed or unavailable metadata, the
 // prompt_async-only scope, and that neither the outgoing request nor the caller's body is mutated.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

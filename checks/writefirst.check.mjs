@@ -2,6 +2,7 @@
 // steered by the runner itself to make its first change, instead of exploring for 15 to 40 minutes
 // until the lead notices (seen live on deep-reasoning builders). Pure tests for signals.mjs
 // writeFirstNudge plus end-to-end runs against the fake CodeArts server.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

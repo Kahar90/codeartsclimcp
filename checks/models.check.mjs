@@ -3,6 +3,7 @@
 // closest ID), and `ca lane` refuses to start before its server when the build model is missing. An
 // unreachable /models list warns and the lane starts. A stub /models endpoint and the fake CodeArts
 // server (checks/lib/fake-codearts.cjs) stand in for MaaS and CodeArts; no real key is used.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';

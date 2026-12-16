@@ -3,6 +3,7 @@
 // follow the same rules as runner/controls.mjs (laneBucket and withStatusFields). It reads office.html
 // and dash.html, extracts the named functions by their source text and evaluates them in a node:vm
 // context, so a view that computes a status disagreeing with the server fails here.
+import './lib/offline.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';

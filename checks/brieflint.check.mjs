@@ -2,6 +2,7 @@
 // the paths its own clause names, never the allow-list earlier on the same line ("Only touch a, b. Do
 // not touch c"). Found leading the 0.9.0 lanes: an allow-list line made brief-check warn about every
 // allowed file.
+import './lib/offline.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

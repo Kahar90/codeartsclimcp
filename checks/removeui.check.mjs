@@ -2,6 +2,7 @@
 // drives /?demo=1 and /office?demo=1 in headless Chrome over CDP. Every delete goes through the real
 // Delete button; the confirm dialog is stubbed in the page.
 // Usage: node checks/removeui.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

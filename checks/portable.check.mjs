@@ -1,6 +1,7 @@
 // Contract check for portability: no Windows-only assumptions outside win32 branches, Chrome found
 // through one helper, a CI workflow on Linux, macOS and Windows, and a check runner that reports
 // failures as GitHub annotations. Static checks plus a run of the helper; never starts CodeArts.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

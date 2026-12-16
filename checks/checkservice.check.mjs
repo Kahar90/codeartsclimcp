@@ -9,6 +9,7 @@
 // final HEAD with a clean tree, the gate reuses those results (state.gates rows carry reused: true)
 // instead of running them again; any newer commit makes the gate run them as before.
 // End to end against the fake CodeArts server; private registry and settings, no real CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

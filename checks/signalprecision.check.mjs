@@ -3,6 +3,7 @@
 // false env blocker, while a genuine environment failure still reaches the lead.
 // Pure asserts for runner/signals.mjs plus an end-to-end run against the fake CodeArts server that
 // exercises the lane.mjs wiring of `source` (assistant text path and failed tool path).
+import './lib/offline.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

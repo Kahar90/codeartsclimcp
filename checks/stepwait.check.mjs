@@ -6,6 +6,7 @@
 //    jsx/vue/svelte/svg/png file)
 //  - --after N (or lane=N) sets the baseline; without it the baseline is the count when the wait starts
 //  - a lane result wins over a step event; plain `ca wait` (no --steps) is unchanged
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

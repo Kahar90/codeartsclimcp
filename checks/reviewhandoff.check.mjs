@@ -7,6 +7,7 @@
 // freshness and exact-HEAD acceptance, reachable by steering/stop/kick/watchdogs/auth/retry). An
 // already-completed reply is accepted in place; no new session and no replayed prompt.
 // End to end against the fake CodeArts server (checks/lib/fake-codearts.cjs); no real CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

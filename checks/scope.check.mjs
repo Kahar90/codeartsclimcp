@@ -2,6 +2,7 @@
 // (nothing in the repo), `ca onboard` uses it by default (`--repo-only` keeps repo files), Codex
 // config is always written and stale paths are replaced, multi-line notes survive.
 // Every home dir is a temp dir (HOME, USERPROFILE, APPDATA, CODEX_HOME, CLAUDE_CONFIG_DIR).
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

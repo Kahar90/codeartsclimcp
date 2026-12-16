@@ -8,6 +8,7 @@
 //  (d) step progress: only a commit for a NEW step resets the no-progress clock in the build phase
 //      (busywork commits like "wip: ..." do not), so NO_COMMIT_S still fires.
 // Fake CodeArts server, private registry, no paid model.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

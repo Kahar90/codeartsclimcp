@@ -2,6 +2,7 @@
 // runner commits a worker commit the sandbox refused, sleep-polling is caught, a crashed check is a
 // real failure, and `ca wait --json --compact` returns only the small decision rows.
 // Temp repos and fake lanes only: no CodeArts server is ever started.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -122,6 +123,13 @@ check('compact wait row has only the listed fields', JSON.stringify(keys) === JS
 check('compact wait status has key, label and attention only', JSON.stringify(sKeys) === JSON.stringify(['attention', 'key', 'label']), JSON.stringify(sKeys));
 check('compact wait row carries lane, progress, commits, tokens and next', !!row0 && row0.lane === 'demo-repo--donec' && /^\d+\/\d+$/.test(row0.progress || '') && typeof row0.commits === 'number' && typeof row0.tokens === 'number' && typeof row0.next === 'string', JSON.stringify(row0));
 check('ca wait without --compact still returns the full result rows', (() => { const fw = ca(['wait', 'demo-repo--donec', '--json', '--quiet', '--timeout', '10']); const fj = lastJson(fw.out); const r = fj && (fj.lanes || [])[0]; return !!r && r.lane === 'demo-repo--donec' && r.result === 'done' && r.progress === undefined; })());
+
+// ---------- every check runs offline: checks/lib/offline.mjs is its first import ----------
+const lateOrMissing = fs.readdirSync(path.join(ROOT, 'checks')).filter((f) => f.endsWith('.check.mjs')).filter((f) => {
+  const first = fs.readFileSync(path.join(ROOT, 'checks', f), 'utf8').split(/\r?\n/).find((l) => /^import[\s{'"]/.test(l));
+  return first !== "import './lib/offline.mjs';";
+});
+check("every check's first import is ./lib/offline.mjs (no check reaches the real MaaS)", !lateOrMissing.length, lateOrMissing.join(', '));
 
 console.log(results.join('\n'));
 const bad = results.filter((x) => x.startsWith('FAIL')).length;

@@ -5,6 +5,7 @@
 // wrapper that exits on its own, that an ack mutes the same incident until new activity, and that a
 // `ca wait` timeout renders the freshly read build/tool state rather than the starting snapshot.
 // End to end against the fake CodeArts server: a private registry, no real CodeArts, no paid model.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

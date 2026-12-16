@@ -3,6 +3,7 @@
 // helper (laneOutcome, laneBucket, laneActions, health) is a projection of it, and a table over every
 // phase x result x liveness x blocker x handled x closed combination proves the invariants of
 // docs/contracts/status.txt. Pure module calls; never starts CodeArts.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

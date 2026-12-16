@@ -6,6 +6,8 @@
 // A check drives a browser when it imports checks/lib/chrome.mjs; at most 3 of those run at once.
 // A check whose source says "run-checks: solo" (timing budgets) runs alone after the parallel batch.
 // Timings go to checks/out/timings.json so slow checks stay visible.
+// Checks run offline (checks/lib/offline.mjs): a check that tries to reach a non-loopback host is logged
+// to checks/out/netguard.log, and the run fails when that log has entries.
 // Under GitHub Actions every FAIL line, and any check that exits non-zero without a FAIL line,
 // is turned into an ::error annotation so the failure shows inline on the pull request.
 import { spawn } from 'node:child_process';
@@ -41,6 +43,8 @@ const solo = files.filter(isSolo);
 const queue = files.filter((f) => !solo.includes(f)).sort((a, b) => (prev[b] || 0) - (prev[a] || 0));
 const browser = new Set(files.filter(isBrowser));
 const MAX_BROWSER = 3;
+const netLog = path.join(dir, 'out', 'netguard.log');
+try { fs.mkdirSync(path.dirname(netLog), { recursive: true }); fs.rmSync(netLog, { force: true }); } catch {}
 const t0 = Date.now(); const results = []; let running = 0, runningBrowser = 0, jobsNow = jobs;
 
 function runOne(file) {
@@ -80,4 +84,9 @@ const failed = results.filter((r) => r.code !== 0).map((r) => r.file).sort();
 const skipped = full || filter ? 0 : all.length - files.length;
 console.log(`checks: ${files.length - failed.length} passed, ${failed.length} failed${failed.length ? ` (${failed.join(', ')})` : ''} in ${((Date.now() - t0) / 1000).toFixed(0)} s` +
   `${skipped ? `; ${skipped} browser checks skipped (npm run check:full runs them)` : ''}`);
-if (failed.length) process.exit(1);
+let net = ''; try { net = fs.readFileSync(netLog, 'utf8').trim(); } catch {}
+if (net) {
+  console.log(`FAIL network: checks tried to reach the network (checks/out/netguard.log):\n${net.split(/\r?\n/).slice(0, 20).map((l) => `     ${l}`).join('\n')}`);
+  if (onCI) console.log('::error title=netguard::checks tried to reach the network');
+}
+if (failed.length || net) process.exit(1);

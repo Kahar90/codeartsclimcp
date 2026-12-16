@@ -3,6 +3,7 @@
 // free text, one decision for the final result and exit code, one atomic terminal writer, and the
 // status contract rule that `attention` is true for exactly the lanes in the Needs you bucket.
 // Pure module calls plus one fake DEAD lane through `ca stop`; never starts CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,5 +1,6 @@
 // Contract check for `ca auth`: stdin save, the one-shot local form (token, save, exit), --wait,
 // --status never printing values. Uses a temp CA_CREDENTIALS file; never touches real keys.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';

@@ -4,6 +4,7 @@
 // pick. A brand-new plan registered while the page is open is shown within a poll. A running lane with no
 // plan is not in the Office (it belongs to no plan) but is still listed in the Control room's Running
 // section and in the Lanes sidebar, so no running lane is ever lost. Private registry, fake lanes.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';

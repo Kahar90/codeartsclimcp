@@ -2,6 +2,7 @@
 // the project key (a worktree lane reports the main repo) and per-model token counters
 // (tokensByModel in the status, summary, lane and plan views).
 // Fake lanes in a private registry; never starts CodeArts (CA_RESUME_DRY=1, no browser).
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

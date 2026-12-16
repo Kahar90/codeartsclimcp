@@ -4,6 +4,7 @@
 // (by name, by directory segment or through an inside-repo alias), must dedupe, must keep every
 // inlined file complete, must cap the whole returned string, and must appear once in the initial
 // build prompt only.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

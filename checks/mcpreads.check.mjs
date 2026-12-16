@@ -1,3 +1,4 @@
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

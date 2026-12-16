@@ -2,6 +2,7 @@
 // placeholder CHECK lines, the dashboard rejects foreign Host headers (DNS rebinding) and bad JSON bodies,
 // and lane / plan lookups refuse ambiguous partial names. Private registry and settings; CODEARTS_EXE is node
 // itself, so no CodeArts server or model is ever started.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';

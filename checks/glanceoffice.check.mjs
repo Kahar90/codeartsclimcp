@@ -1,6 +1,7 @@
 // End-to-end check for the Office view glance: starts `ca dash` on a free port, drives /office in
 // headless Chrome over CDP, and asserts the sign, the tab title and favicon for every glance state.
 // Usage: node checks/glanceoffice.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

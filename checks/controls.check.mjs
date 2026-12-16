@@ -1,6 +1,7 @@
 // Contract check for token counters (per agent, per lane, per plan) and lane controls from the dashboard
 // (kick: retry turn / fresh session / restart server / retry now; resume: continue a paused, failed or DEAD lane).
 // Fake lanes in a private registry; never starts CodeArts (CA_RESUME_DRY=1, CODEARTS_EXE points nowhere).
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

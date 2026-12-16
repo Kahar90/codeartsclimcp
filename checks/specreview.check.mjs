@@ -8,6 +8,7 @@
 // S.specReview = {head, at, used: true|false}; S.reviewStartedAt is when the review that counted was sent.
 // In-flight step reviews are cancelled when the speculative review starts (it covers them).
 // End to end against the fake CodeArts server (checks/lib/fake-codearts.cjs); no real CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

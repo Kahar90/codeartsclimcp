@@ -2,6 +2,7 @@
 // (total from plan start to close or now, split into lead planning / lanes running / lead between lanes /
 // lead verifying, plus worker time per phase and per lane); lanes carry `time` too; `ca plan` stamps
 // startedAt, `ca plan close` stamps closedAt; `ca plan list` prints the total.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';

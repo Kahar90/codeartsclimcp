@@ -1,5 +1,6 @@
 // Contract check for runner/mcp.mjs: an MCP stdio server (newline-delimited JSON-RPC 2.0) started with `ca mcp`.
 // Uses a private CA registry with fake lanes, so it never starts CodeArts.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

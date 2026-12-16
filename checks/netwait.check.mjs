@@ -1,6 +1,7 @@
 // Contract check for network and sleep resilience: runner/netwait.mjs classifies network errors,
 // waits for the network to come back (injectable probe), detects a sleep gap between watchdog ticks
 // and caps concurrent lanes per model; runner/ca.mjs uses all four. Pure functions plus static wiring.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';

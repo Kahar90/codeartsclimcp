@@ -3,6 +3,7 @@
 // station sprite and label inside the stage, the sign covering none of them, the header pill matching the
 // sign, the glance toggle, and the server-shaped lane clips. Starts `ca dash`, drives /office in headless
 // Chrome over CDP. Usage: node checks/officefit.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

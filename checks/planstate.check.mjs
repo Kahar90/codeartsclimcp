@@ -1,5 +1,6 @@
 // Contract check for plan state (fake lanes, never starts CodeArts): the plan badge comes from real lane state,
 // not only the hand-written status; `ca plan close` drops never-started lanes; `ca plan rm` unregisters.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

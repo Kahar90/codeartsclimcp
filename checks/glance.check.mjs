@@ -2,6 +2,7 @@
 // plus ca note --phase asking accepted and an unknown phase refused. ca.mjs exposes nothing importable,
 // so this drives the real CLI against temp plan.json and lane files in a temp CA registry, like
 // checks/planstate.check.mjs does, and reads the glance off `ca plan list --json`.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

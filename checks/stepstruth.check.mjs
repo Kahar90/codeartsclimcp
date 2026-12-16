@@ -1,6 +1,7 @@
 // Contract check: a lane's step completion comes from real step evidence ("step N" subjects), never
 // from the result or from arbitrary commits. The status contract's `steps` field must never claim
 // completion for a lane whose steps are actually open.
+import './lib/offline.mjs';
 import assert from 'node:assert/strict';
 import { stepProgress } from '../runner/common.mjs';
 import { laneOutcome } from '../runner/controls.mjs';

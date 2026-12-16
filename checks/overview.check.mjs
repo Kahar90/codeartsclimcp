@@ -2,6 +2,7 @@
 // storing the lane id and finishedAt in <registry>/acks.json), laneView.seen (reset when a lane
 // finishes again), the ca status bucket order (attention, running, done, ended) and /api/overview.
 // Fake lanes in a private CA_REGISTRY; never starts CodeArts (CA_DASH=0, no browser).
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

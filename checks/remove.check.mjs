@@ -2,6 +2,7 @@
 // lane's supervisor and codearts server, unregisters it and drops its lane logs while keeping the
 // brief; `ca plan rm` deletes the plan's lanes and marks the plan removed; `--keep-lanes` leaves the
 // lanes; the dashboard POST routes and the MCP tools expose the same. Private registry, temp dirs.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

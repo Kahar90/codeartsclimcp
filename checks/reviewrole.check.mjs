@@ -4,6 +4,7 @@
 // tiny fake `codearts serve`, starts the real Server, and reads back the runner's own redacted
 // CA_DUMP_ENV, proving the role and the mutation denies reach the spawned child while provider
 // secrets stay redacted. No CodeArts server and no model are ever used.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

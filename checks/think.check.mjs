@@ -4,6 +4,7 @@
 //    tool call or answer text for THINK_S, using fake lanes in a private CA_REGISTRY.
 // 3. runner/ca.mjs wires it in (abort + resume with a nudge) and documents THINK_S.
 // 4. The dashboards colour "thinking" as a warning.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

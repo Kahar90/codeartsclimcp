@@ -2,6 +2,7 @@
 // MCP tools and both views. Unit-tests classifyCheck and laneOutcome, drives `ca status --json` and
 // `ca wait` on fake lanes, then checks the dashboard API and the demo badges in headless Chrome.
 // Usage: node checks/status.check.mjs [--unit] [outDir]   (--unit runs the pure and CLI parts only)
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

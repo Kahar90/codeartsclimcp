@@ -7,6 +7,7 @@
 //    "no-progress" ("no commit in ..."), same wait/status/bucket path. `ca ack` on a running lane clears it.
 //  - MCP ca_wait answers exit 11 as a result (not an error) with a next hint that names ca_steer.
 // End to end against the fake CodeArts server; private registry, no real CodeArts, no paid model.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

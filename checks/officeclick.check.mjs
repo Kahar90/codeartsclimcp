@@ -1,6 +1,7 @@
 // Office view on live data (a private registry with fake running lanes, not ?demo): every robot is
 // clickable and opens its own lane, including the hot desks (lanes 4 to 8). Regression: every click
 // area was 0 x 0 on live dashboards because it copied the sprite's size while the sprite was hidden.
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';

@@ -5,6 +5,7 @@
 // config. The pure parts drive the selector and Server directly against a mocked fetch; the last part
 // runs a real lane against the shared fake CodeArts server, whose /experimental/tool/ids route backs
 // the documented private-server API.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -2,6 +2,7 @@
 // longer than 2 days sit in a collapsed "Older than 2 days" group with one "Mark all handled" button, and the
 // same is available as `ca ack --stale [--older-than 48h] [--dry-run] --note t` and MCP ca_ack {stale:true}.
 // Private registry with fake lanes; headless Chrome drives the real dashboard (skips without Chrome).
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';

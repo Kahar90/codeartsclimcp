@@ -4,6 +4,7 @@
 // node:child_process (syncBuiltinESMExports) and runs the REAL launch statements extracted from the
 // runner through the instrumented functions, so it asserts the production options, not a copy.
 // Nothing here starts CodeArts, touches credentials, the network or a paid model.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';

@@ -1,6 +1,7 @@
 // Contract check for the MCP fixes: ca_wait treats exit 3 (keys) and 5 (paused) as results with a next step,
 // ca_plan_close / ca_plan_list / ca_gc tools, serverInfo.version from package.json, readOnlyHint annotations,
 // and a brief template whose prose never starts a line with "CHECK:". Private registry, fake lanes, no CodeArts.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

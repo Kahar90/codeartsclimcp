@@ -1,6 +1,7 @@
 // Contract check for the lead plan surface (fake lanes, never starts CodeArts): ca_note phases and
 // bounded activity, ca plan update validation and preservation, the ca_plan_update MCP tool over real
 // stdio, ambiguous/missing/closed/removed plans, legacy plans with no timestamps, and concurrent writes.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

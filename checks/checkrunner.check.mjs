@@ -1,6 +1,7 @@
 // Contract check for the check runner: tools/run-checks.mjs must not report a false green when a
 // filter matches nothing. It copies the real runner into an isolated temp tree (a fake tools/ plus
 // a fake checks/) so it exercises the actual implementation without recursing into the real suite.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

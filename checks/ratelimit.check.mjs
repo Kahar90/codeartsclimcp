@@ -2,6 +2,7 @@
 // rate limits (CodeArts retries a 429, then aborts the turn) are waited out on their own budget
 // instead of using up MAX_RETRIES; past RATE_WAIT_S they count as normal interruptions; a sign-in
 // error in the server log ends the lane with exit 3. Private registry and settings, no real CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

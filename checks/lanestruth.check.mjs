@@ -3,6 +3,7 @@
 // banner word, that a lane's step bar follows status.steps (live / complete / hide), that the Needs you
 // count equals the attention lanes, and that the Glance toggle hides the banner on both routes and
 // survives a reload. Usage: node checks/lanestruth.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

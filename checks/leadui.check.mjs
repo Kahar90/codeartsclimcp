@@ -2,6 +2,7 @@
 // phase, activity, age and stale state render in the Lanes plan view and the Office, a plan update and
 // activity published through CLI/MCP show up within a poll, a legacy plan reports no age, and user text
 // is escaped (never injected as HTML). Uses checks/lib/chrome.mjs and window.__lanes / window.__office.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';

@@ -7,6 +7,7 @@
 // stops, the next eligible early review coalesces every unreviewed step (nothing was dropped); the
 // mandatory independent final review still runs and reports ready; a lone lane keeps its step review.
 // The fake peer is a registry registration plus a live sleeper pid, injected only in this test.
+import './lib/offline.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';

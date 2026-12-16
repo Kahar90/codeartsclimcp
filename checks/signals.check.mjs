@@ -6,6 +6,7 @@
 //    shows blocked {kind, text}. A later unrelated step commit keeps the blocker; a steer clears it.
 //  - env: a failed tool part carries an actionable environment error (a refused commit, a missing
 //    tool): S.blocker kind "env", same wait/status path; `ca ack` clears it.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

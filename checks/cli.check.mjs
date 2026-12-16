@@ -1,5 +1,6 @@
 // Contract check for the engineer-facing CLI in runner/ca.mjs (doctor, init, status/summary --json, wait, help).
 // Uses a private CA registry (CA_REGISTRY) with a fake finished lane, so it never starts CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

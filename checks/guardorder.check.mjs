@@ -8,6 +8,7 @@
 // requires a commit through the bounded fix path, so a check that keeps changing the work exhausts
 // instead of reporting done.
 // Temp repos and the fake worker only: no CodeArts server is ever started.
+import './lib/offline.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

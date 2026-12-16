@@ -5,6 +5,7 @@
 //  - the final review starts right after the git clean gate and runs while the CHECK lines run
 //  - a failed CHECK aborts that (stale) final review; the review runs again after the fix round
 //  - STEP_REVIEW=0, a "STEP_REVIEW: off" brief line and NO_REVIEW=1 turn step reviews off
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

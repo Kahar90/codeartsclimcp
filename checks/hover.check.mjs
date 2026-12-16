@@ -3,6 +3,7 @@
 // and 2.5 s (Lanes) polls. Starts `ca dash` on a free port, drives /office?demo=1 and /?demo=1 in
 // headless Chrome over CDP and reads the window.__office.renders() / window.__lanes.renders() counters.
 // Usage: node checks/hover.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

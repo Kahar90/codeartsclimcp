@@ -2,6 +2,7 @@
 // (CurrentUser scope, through PowerShell, values passed in the env, never argv), never the plain keys;
 // old plaintext files are migrated on first read; an unreadable file is reported, never a crash.
 // On other platforms the file stays plain JSON with mode 0600. Temp CA_CREDENTIALS only.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

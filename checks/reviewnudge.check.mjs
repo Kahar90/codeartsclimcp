@@ -1,4 +1,5 @@
 // A stalled reviewer must receive its review continuation, never builder check/commit instructions.
+import './lib/offline.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

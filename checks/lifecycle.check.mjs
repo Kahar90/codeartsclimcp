@@ -2,6 +2,7 @@
 // `ca uninstall` removes exactly that (keeping everything else), `ca update` reinstalls and refreshes
 // every recorded harness, and `ca doctor` flags stale config paths and an untested CodeArts version.
 // Every home dir is a temp dir; CODEARTS_EXE is node itself (its --version stands in for CodeArts).
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

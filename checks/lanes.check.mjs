@@ -1,5 +1,6 @@
 // End-to-end check for the Lanes dashboard: starts `ca dash` on a free port, drives /?demo=1 in headless Chrome over CDP.
 // Usage: node checks/lanes.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

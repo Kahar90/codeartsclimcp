@@ -1,5 +1,6 @@
 // Contract check for the Pixel Workshop asset route and kit files (no browser).
 // Usage: node checks/assets.check.mjs
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

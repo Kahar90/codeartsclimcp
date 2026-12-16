@@ -1,4 +1,5 @@
 // Contract check for runner/setup.mjs via `ca setup <harness> [repo]`. Temp repos only; CODEX_HOME points to a temp dir.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

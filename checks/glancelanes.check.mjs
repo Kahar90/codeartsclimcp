@@ -2,6 +2,7 @@
 // Chrome over CDP. Asserts the banner state on both routes, the ?glance= overrides, the tab title
 // prefix, a data: favicon and the one-shot plan-glance notification.
 // Usage: node checks/glancelanes.check.mjs [outDir]   (screenshots go to outDir, default checks/out)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

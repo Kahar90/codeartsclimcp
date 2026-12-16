@@ -1,6 +1,7 @@
 // The session-error classifier (runner/errclass.mjs) that decides how a lane recovers: a model the
 // provider says does not exist is a config error (stop at once), while a session-not-found 404 stays a
 // retryable error so resume can handle it. The end-to-end lane replay lives in models.check.mjs.
+import './lib/offline.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

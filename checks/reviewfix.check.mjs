@@ -6,6 +6,7 @@
 // findings:" with the old findings and names the commit range of the fix; its VERDICT is the lane's verdict.
 // state.reviewRounds lists every final review: {round, verdict, at, ms, from, to}. The summary has a line
 // "review rounds: N (<verdict> -> <verdict>)". End to end against the fake CodeArts server, no real CodeArts.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

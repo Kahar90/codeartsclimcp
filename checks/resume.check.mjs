@@ -1,6 +1,7 @@
 // Contract check for paused lanes, `ca lane --resume` and plan "continues" (fake lanes, never starts CodeArts).
 // A lane that hits LANE_TIMEOUT is paused (exit 5), not failed; old "failed (timeout)" states read as paused;
 // a plan lane with "continues": "<task>" shows the older lane as continued.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

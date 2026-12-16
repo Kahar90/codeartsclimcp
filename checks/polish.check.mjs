@@ -7,6 +7,7 @@
 // - Escape closes the agent window and the plan menu and gives focus back to the opener
 // - phone: every button and link in the main UI is at least 32 px tall (tap target)
 // Usage: node checks/polish.check.mjs [--only office|lanes|update[,..]] [outDir]   (screenshots of every open surface go to outDir)
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';

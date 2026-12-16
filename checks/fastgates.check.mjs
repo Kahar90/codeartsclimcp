@@ -23,6 +23,7 @@
 //   N. A healthy speculative review past its polling budget is adopted on the same session (no replay).
 //   O. CHECK_PARALLEL=0 in the env forces the sequential path over a brief CHECK_PARALLEL value.
 //   P. A parallel run records every line that actually ran in the gates, naming the first failure.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

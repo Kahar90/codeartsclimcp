@@ -4,6 +4,7 @@
 // CA_IN_LANE set (the supervisor sets it for its server and worker) they refuse that same lane.
 // Read-only commands (tail, summary) keep the single-running-lane shortcut.
 // Fake lanes in a private registry: no CodeArts server, no paid model.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

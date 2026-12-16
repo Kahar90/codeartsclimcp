@@ -1,6 +1,7 @@
 // Contract check for the write guard: a repo that cannot be written is caught before a lane starts,
 // ends the build loop at once, and `ca wait --any` returns for the first lane to finish.
 // Fake lanes only: no CodeArts server is ever started (the lane probe fails before the server).
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

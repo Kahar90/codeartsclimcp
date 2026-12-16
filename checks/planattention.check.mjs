@@ -3,6 +3,7 @@
 // never their own list of result words. A lead-stopped lane or an acked lane does not make the plan
 // Needs you; a needs review lane, a stalled lane or a worker question does. One shared rule keeps the
 // wave status and the plan state in step. The Office lead badges show plan.badge (part 2).
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

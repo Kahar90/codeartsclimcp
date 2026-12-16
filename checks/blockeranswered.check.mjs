@@ -2,6 +2,7 @@
 // queued after the blocker, or a ca ack (BLOCKER_ACK), is consumed by the supervisor on its next tick;
 // until then state.json still carries the blocker, and a wait called right after the answer used to
 // return exit 11 with that same blocker. Fake lane with a live pid; never starts CodeArts.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

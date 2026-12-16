@@ -2,6 +2,7 @@
 // what is new in it, and can install it from the CLI, the dashboards (GET/POST /api/update) and MCP.
 // The "remote" is a local HTTP server that serves package.json and CHANGELOG.md like
 // raw.githubusercontent.com does (CA_UPDATE_URL points at it). Every home dir is a temp dir.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';

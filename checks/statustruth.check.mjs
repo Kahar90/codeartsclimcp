@@ -3,6 +3,7 @@
 // attention and its badge is the glance word, the close-reason prefixes are stripped, and the plan
 // patch can come from a file or stdin. Unit-tests laneOutcome, then drives the real CLI against fake
 // lane and plan files in a temp CA registry, like checks/planstate.check.mjs does.
+import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

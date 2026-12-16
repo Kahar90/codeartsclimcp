@@ -1,5 +1,6 @@
 // Contract check for onboarding: `ca onboard`, /api/doctor, the dashboard empty state, npm packaging.
 // Temp repos, temp CodeArts settings (CA_SETTINGS) and an empty registry (CA_REGISTRY); never starts CodeArts.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

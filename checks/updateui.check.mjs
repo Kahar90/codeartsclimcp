@@ -2,6 +2,7 @@
 // serves a newer package.json and CHANGELOG.md; the install command is a no-op. Clicking the pill
 // and "Update now" must POST /api/update, show the restart state, survive the dashboard restarting
 // itself on the same port, reload, and then show no pill (the cache now says up to date).
+import './lib/offline.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
