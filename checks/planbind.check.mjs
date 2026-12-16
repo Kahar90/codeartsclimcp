@@ -5,6 +5,7 @@
 // CA_NO_PLAN=1 lanes (smoke tests) alone. Office: shows the plan with a running lane, else the newest open
 // plan; a new plan or a lane that starts running in another plan switches the view, even over a plan picked
 // by hand; it never shows lanes outside the plan. Real lanes against the fake CodeArts server, private registry.
+import './lib/offline.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -49,6 +50,7 @@ check('a lane started with no plan creates tasks/plan.json in the repo', r.statu
 check('the new plan is open, lists the lane in a wave and takes its title from the brief goal', p && p.status !== 'done' && lanesOf(p).includes('first') && (p.waves || []).some((w) => (w.lanes || []).includes('first')) && /health endpoint/i.test(p.title || p.goal || ''), JSON.stringify(p).slice(0, 200));
 check('the new plan is registered (ca plan list shows it)', /health endpoint/i.test(planList()), planList().slice(0, 200));
 check('the plan says the runner created it', p && (p.decisions || []).some((d) => /runner/i.test(d.text || '')));
+check('the runner ignores tasks/plan.json in the repo, so a lane\'s git add -A never commits it', fs.readFileSync(path.join(repo, '.gitignore'), 'utf8').split(/\r?\n/).includes('tasks/plan.json') && g(repo, 'check-ignore', '-q', 'tasks/plan.json').status === 0);
 
 // ---- 2. a second lane joins the same open plan ----
 brief(repo, 'second', 'add a version endpoint');

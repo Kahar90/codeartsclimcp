@@ -54,7 +54,7 @@ export async function runLane(repoArg, task, opts = {}) {
   // Keep CodeArts' folder and lane files out of commits.
   const gi = path.join(repo, '.gitignore');
   const giText = fs.existsSync(gi) ? fs.readFileSync(gi, 'utf8') : '';
-  const want = ['.codeartsdoer/', 'tasks/*.lane/', 'tasks/*.lane.log', 'tasks/*.out'].filter((p) => !giText.split(/\r?\n/).includes(p));
+  const want = ['.codeartsdoer/', 'tasks/*.lane/', 'tasks/*.lane.log', 'tasks/*.out', 'tasks/plan.json'].filter((p) => !giText.split(/\r?\n/).includes(p));
   if (want.length) {
     fs.writeFileSync(gi, giText + (giText && !giText.endsWith('\n') ? '\n' : '') + want.join('\n') + '\n');
     git(repo, 'add', '.gitignore'); git(repo, 'commit', '-qm', 'chore: ignore codearts state and lane files');
