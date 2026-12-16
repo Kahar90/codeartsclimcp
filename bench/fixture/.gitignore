@@ -1,3 +1,4 @@
 .codeartsdoer/
 tasks/*.lane/
 tasks/*.lane.log
+tasks/plan.json
