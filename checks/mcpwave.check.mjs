@@ -26,7 +26,7 @@ const env = { ...process.env, CA_REGISTRY: reg, CA_DASH: '0' };
 spawnSync(process.execPath, [CA, 'plan', planFile], { env, encoding: 'utf8', timeout: 30000 });
 
 const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
-const srv = spawn(process.execPath, [CA, 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+const srv = spawn(process.execPath, [CA, 'mcp'], { env: { ...env, CA_MCP_TOOLS: 'full' }, stdio: ['pipe', 'pipe', 'pipe'] });
 let buf = ''; const waiters = new Map();
 srv.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; let m; try { m = JSON.parse(line); } catch { continue; } if (m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });
 let nid = 0;

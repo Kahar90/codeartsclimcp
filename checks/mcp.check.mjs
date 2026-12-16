@@ -20,7 +20,7 @@ lane('good', { pid: 999999, startedAt: t - 9e5, finishedAt: t - 6e5, lastEventAt
 lane('slow', { pid: process.pid, startedAt: t, lastEventAt: t, phase: 'build', busy: true, activity: 'thinking' });
 
 const results = []; const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 220) : ''}`);
-const srv = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'mcp'], { env: { ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_MCP_WAIT_CAP_S: '3' }, stdio: ['pipe', 'pipe', 'pipe'] });
+const srv = spawn(process.execPath, [path.join(ROOT, 'runner', 'ca.mjs'), 'mcp'], { env: { ...process.env, CA_REGISTRY: reg, CA_DASH: '0', CA_MCP_WAIT_CAP_S: '3', CA_MCP_TOOLS: 'full' }, stdio: ['pipe', 'pipe', 'pipe'] });
 let buf = ''; const msgs = []; const bad = []; const waiters = new Map();
 srv.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; let m; try { m = JSON.parse(line); } catch { bad.push(line); continue; } msgs.push(m); if (m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });
 let errText = ''; srv.stderr.on('data', (d) => { errText += d; });

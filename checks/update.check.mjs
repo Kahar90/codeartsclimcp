@@ -124,7 +124,7 @@ try {
 
   // ---- MCP ----
   writeCache({ current: CUR, latest: NEXT2, available: true, notes: [{ version: NEXT2, date: '2026-11-20', items: ['x'] }], checkedAt: Date.now() });
-  const mcp = spawn(process.execPath, [CA, 'mcp'], { cwd: tmp, env: { ...env, CA_NO_UPDATE_CHECK: '' }, stdio: ['pipe', 'pipe', 'pipe'] }); kids.push(mcp); guard({ children: [mcp] });
+  const mcp = spawn(process.execPath, [CA, 'mcp'], { cwd: tmp, env: { ...env, CA_NO_UPDATE_CHECK: '', CA_MCP_TOOLS: 'full' }, stdio: ['pipe', 'pipe', 'pipe'] }); kids.push(mcp); guard({ children: [mcp] });
   let buf = ''; const waiters = new Map(); let nid = 0;
   mcp.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); const m = js(line); if (m && m.id != null && waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); } } });
   const rpc = (method, params, ms = 30000) => new Promise((res) => { const id = ++nid; const to = setTimeout(() => { waiters.delete(id); res({ timeout: true }); }, ms); waiters.set(id, (m) => { clearTimeout(to); res(m); }); mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
