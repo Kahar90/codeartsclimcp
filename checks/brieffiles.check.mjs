@@ -20,7 +20,7 @@ try {
   assert.ok(briefWarningsFor(tmp, 'work').some(w => w.kind === 'missing-check-file'), 'a truly absent contract still warns');
   console.log('PASS brief preflight distinguishes an untracked contract from a missing file');
 } finally {
-  const target = path.resolve(tmp), base = path.resolve(os.tmpdir()) + path.sep;
+  const target = path.resolve(tmp), base = fs.realpathSync(os.tmpdir()) + path.sep;
   if (!target.startsWith(base)) throw Error('unsafe cleanup path');
   fs.rmSync(target, { recursive: true, force: true });
 }

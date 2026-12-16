@@ -4,10 +4,14 @@
 //   pool(limit, thunks)   runs the async thunks at most `limit` at once; results keep the thunks' order.
 import { spawn } from 'node:child_process';
 
-export function run(cmd, args, { timeout = 0, ...opts } = {}) {
+export function run(cmd, args, { timeout = 0, env, ...opts } = {}) {
   return new Promise((resolve) => {
+    if (env && env.CODEARTS_EXE === process.execPath) {
+      env = { ...env };
+      if (env.CA_MAX_LANES_PER_MODEL === undefined) env.CA_MAX_LANES_PER_MODEL = 'off';
+    }
     let stdout = '', stderr = '', timer = null;
-    const ch = spawn(cmd, args, { windowsHide: true, ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    const ch = spawn(cmd, args, { windowsHide: true, ...opts, ...(env ? { env } : {}), stdio: ['ignore', 'pipe', 'pipe'] });
     ch.stdout.on('data', (d) => { stdout += d; });
     ch.stderr.on('data', (d) => { stderr += d; });
     if (timeout) timer = setTimeout(() => ch.kill(), timeout);

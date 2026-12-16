@@ -90,7 +90,7 @@ try {
   for (const l of results) console.log(l);
   fails = results.filter((l) => l.startsWith('FAIL')).length;
   console.log(`\n${results.length - fails}/${results.length} passed`);
-  const target = path.resolve(tmp), base = path.resolve(os.tmpdir()) + path.sep;
+  const target = path.resolve(tmp), base = fs.realpathSync(os.tmpdir()) + path.sep;
   if (!target.startsWith(base)) throw Error('unsafe cleanup path');
   fs.rmSync(target, { recursive: true, force: true });
 }
