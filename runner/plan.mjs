@@ -371,18 +371,30 @@ export function laneView(l) {
 }
 // A finished lane whose state folder is gone (worktree merged and removed): rebuild its state from the summary
 // that `ca lane ... > tasks/<task>.lane.log` left in the main repo. Returns null when the log has no result.
-function laneFromLog(file, ref, briefFile) {
+// The summary line's token counts: `fresh input N | output N | reasoning N | cache read N | total N over S steps`
+// (0.11.0 on), or `tokens in N out N (cache read N) over S steps` from older lanes. A field the line does not
+// carry, or carries as `unknown`, stays missing so the views show it as unknown, not 0.
+export function tokensFromSummary(text) {
+  const num = (v) => (v === undefined || v === 'unknown' ? undefined : Number(v));
+  const fr = text.match(/fresh input (\d+|unknown) \| output (\d+|unknown) \| reasoning (\d+|unknown) \| cache read (\d+|unknown) \| total (?:\d+|unknown) over (\d+) steps/);
+  const old = fr ? null : text.match(/tokens in (\d+) out (\d+)(?: \(cache read (\d+)\))? over (\d+) steps/);
+  const t = fr ? { input: num(fr[1]), output: num(fr[2]), reasoning: num(fr[3]), cacheRead: num(fr[4]), steps: num(fr[5]) }
+    : old ? { input: num(old[1]), output: num(old[2]), cacheRead: num(old[3]), steps: num(old[4]) } : {};
+  return Object.fromEntries(Object.entries(t).filter(([, v]) => v !== undefined));
+}
+
+export function laneFromLog(file, ref, briefFile) {
   let txt = ''; try { txt = fs.readFileSync(file, 'utf8'); } catch { return null; }
   const head = [...txt.matchAll(/^=== lane \S+: ([A-Z ]+?)(?: \(([^)]*)\))? in (\S+) ===\r?$/gm)].pop(); if (!head) return null;
   const tail = txt.slice(head.index);
   const result = head[1].trim().toLowerCase(); const reason = head[2] || '';
   const commitLog = [...tail.matchAll(/^([0-9a-f]{7,40}) (.+?)\r?$/gm)].map((m) => ({ hash: m[1], subject: m[2] })).reverse();
   let stepList = []; try { stepList = [...fs.readFileSync(briefFile, 'utf8').matchAll(/^\s*(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: Number(m[1]), text: oneLine(m[2], 220) })); } catch {}
-  const tk = tail.match(/tokens in (\d+) out (\d+)(?: \(cache read (\d+)\))? over (\d+) steps/); const mm = tail.match(/^models: build (\S+), review (\S+)/m); const vd = tail.match(/^VERDICT: (.+?)\r?$/m);
+  const mm = tail.match(/^models: build (\S+), review (\S+)/m); const vd = tail.match(/^VERDICT: (.+?)\r?$/m);
   let mt = 0; try { mt = fs.statSync(file).mtimeMs; } catch {}
   const secs = [...head[3].matchAll(/(\d+)([hms])/g)].reduce((a, m) => a + Number(m[1]) * { h: 3600, m: 60, s: 1 }[m[2]], 0);
   const s = { result, reason, phase: 'finished', activity: result, verdict: vd && vd[1] !== 'none' ? vd[1] : null, commitLog, commits: commitLog.length, stepList, steps: stepList.length,
-    tokens: tk ? { input: Number(tk[1]), output: Number(tk[2]), reasoning: 0, cacheRead: Number(tk[3] || 0), steps: Number(tk[4] || 0) } : {}, startedAt: mt - secs * 1000, finishedAt: mt, steers: [], interruptions: [], models: mm ? { build: mm[1], review: mm[2] } : {} };
+    tokens: tokensFromSummary(tail), startedAt: mt - secs * 1000, finishedAt: mt, steers: [], interruptions: [], models: mm ? { build: mm[1], review: mm[2] } : {} };
   return { ...ref, s };
 }
 // The lead's own usage: a Claude Code transcript (leadSession) or harness-reported numbers

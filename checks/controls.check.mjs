@@ -173,7 +173,17 @@ check('runner consumes the KICK file in the supervisor', /'KICK'/.test(src) && /
 check('a new run clears the STOP file of the previous run', /rmSync\(path\.join\(dir, 'STOP'\)/.test(src));
 check('runner reads resume-note.txt on resume', /resume-note\.txt/.test(src));
 check('step-finish tokens are counted once per part', /step-finish/.test(src) && /counted|seenStep|stepSeen/.test(src));
-check('summary keeps "tokens in X out Y" for laneFromLog', /tokens in \$\{/.test(src));
+check('summary writes the fresh token split that laneFromLog parses', /fresh \$\{fmtFreshTokens\(S\.tokens\)\} over \$\{S\.tokens\.steps\} steps/.test(src));
+try {
+  const P = await import(pathToFileURL(path.join(ROOT, 'runner', 'plan.mjs')).href);
+  const line = (t) => `models: build m, review r | fresh ${T.fmtFreshTokens(t)} over 3 steps | by agent: build 1, review 0, other 0`;
+  const cur = P.tokensFromSummary(line({ input: 100, output: 20, reasoning: 5, cacheRead: 1000 }));
+  check('laneFromLog reads the fresh split from a summary line', cur.input === 100 && cur.output === 20 && cur.reasoning === 5 && cur.cacheRead === 1000 && cur.steps === 3, JSON.stringify(cur));
+  const unk = P.tokensFromSummary(line({ input: 100, output: 20 }));
+  check('laneFromLog keeps an unknown field missing, not 0', unk.input === 100 && !('reasoning' in unk) && !('cacheRead' in unk) && T.freshTokens(unk).reasoning === null, JSON.stringify(unk));
+  const old = P.tokensFromSummary('models: build m, review r | tokens in 1000 out 200 (cache read 50) over 3 steps');
+  check('laneFromLog still reads an old "tokens in X out Y" summary line', old.input === 1000 && old.output === 200 && old.cacheRead === 50 && old.steps === 3 && !('reasoning' in old), JSON.stringify(old));
+} catch (e) { check('runner/plan.mjs loads', false, e.message); }
 const mcp = fs.readFileSync(path.join(ROOT, 'runner', 'mcp.mjs'), 'utf8');
 check('MCP has ca_kick and ca_resume tools', /name: 'ca_kick'/.test(mcp) && /name: 'ca_resume'/.test(mcp));
 
