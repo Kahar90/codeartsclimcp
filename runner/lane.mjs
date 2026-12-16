@@ -1889,7 +1889,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           if (g.unknown) { reason = g.reason; exitCode = 4; forcedResult = 'unverified'; headUnknownEnd = true; say(g.reason); break; }
           // A blocked disk ends the build loop at once: the worker cannot commit, so a fix round is wasted.
           if (g.write) { reason = g.reason; exitCode = 1; forcedResult = ''; say(`${g.what === 'repo writable' ? 'repo not writable' : 'commit could not be made'}; no fix round (${g.reason || g.what})`); break; }
-          if (++S.fixes > CFG.fixes) { reason = `gates still failing after ${CFG.fixes} fix rounds: ${g.what}`; exitCode = 1; break; }
+          if (S.fixes >= CFG.fixes) { reason = `gates still failing after ${CFG.fixes} fix rounds: ${g.what}`; exitCode = 1; break; }
+          S.fixes++;
           say(`gate failed (${g.what}); fix round ${S.fixes}/${CFG.fixes}`);
           phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
           continue;
@@ -1932,7 +1933,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           // A check that cannot run ends the build loop as unverified: no fix round (the worker cannot
           // repair the machine), but a human must look, so exit 4 like needs review.
           if (g.infra) { reason = `checks couldn't run: ${g.what} (exit ${g.code})`; exitCode = 4; forcedResult = 'unverified'; say(`check could not run (${g.what}, exit ${g.code}); no fix round`); break; }
-          if (++S.fixes > CFG.fixes) { reason = `checks failing after ${CFG.fixes} fix rounds: ${g.what} (exit ${g.code})`; forcedResult = 'checks failing'; exitCode = 1; break; }
+          if (S.fixes >= CFG.fixes) { reason = `checks failing after ${CFG.fixes} fix rounds: ${g.what} (exit ${g.code})`; forcedResult = 'checks failing'; exitCode = 1; break; }
+          S.fixes++;
           say(`gate failed (${g.what}); fix round ${S.fixes}/${CFG.fixes}`);
           phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
           continue;
@@ -1956,7 +1958,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           const what = dirtyAfterChecks.length ? `${dirtyAfterChecks.length} uncommitted change${dirtyAfterChecks.length === 1 ? '' : 's'} left by the checks` : 'the checks moved HEAD';
           // Same result family as a failing check (exit 1, "checks failing"): a non-canonical result
           // would render as an idle lane with no attention flag and no resume, hiding it from the human.
-          if (++S.fixes > CFG.fixes) { reason = `the checks changed the work after they passed, unresolved after ${CFG.fixes} fix round${CFG.fixes === 1 ? '' : 's'}: ${what}`; forcedResult = 'checks failing'; exitCode = 1; break; }
+          if (S.fixes >= CFG.fixes) { reason = `the checks changed the work after they passed, unresolved after ${CFG.fixes} fix round${CFG.fixes === 1 ? '' : 's'}: ${what}`; forcedResult = 'checks failing'; exitCode = 1; break; }
+          S.fixes++;
           say(`checks changed the work after they passed (${what}); fix round ${S.fixes}/${CFG.fixes}`);
           phase('fix', `fix round ${S.fixes}`);
           await send(sid, (dirtyAfterChecks.length
