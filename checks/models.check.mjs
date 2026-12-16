@@ -68,23 +68,31 @@ rows = await doctorRows(docRepo, 'http://127.0.0.1:9/openai/v1');
 check('doctor, unreachable /models: one warn row, no fail', rows.length === 1 && rows[0].status === 'warn', JSON.stringify(rows));
 
 // ---- 3. ca lane ----
-async function lane(name, list) {
+async function lane(name, list, script = ['ok']) {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));
-  fs.writeFileSync(path.join(repo, 'fake-script.json'), '["ok"]');
+  fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\n');
   fs.writeFileSync(path.join(repo, 'tasks', 'probe.md'), 'Reply done.\n');
   const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
   g('init', '-q'); g('add', '-A'); g('-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init');
   const r = await run(process.execPath, [CA, 'lane', repo, 'probe'], { cwd: repo, env: { ...base, MAAS_BASE_URL: list }, timeout: 100000 });
-  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), turns: fs.existsSync(path.join(repo, 'fake-turns.log')), state: fs.existsSync(path.join(repo, 'tasks', 'probe.lane', 'state.json')) };
+  const read = (f) => { try { return fs.readFileSync(path.join(repo, f), 'utf8'); } catch { return ''; } };
+  let st = null; try { st = JSON.parse(read('tasks/probe.lane/state.json')); } catch {}
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), turns: read('fake-turns.log').split(/\r?\n/).filter(Boolean).length, state: !!st, st, summary: read('tasks/probe.lane/summary.md') };
 }
-const [renamed, live, offline] = await pool(3, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1')]);
+const [renamed, live, offline, gone] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
+  () => lane('gone', stubUrl('live'), ['nomodel', 'ok'])]);
 check('lane, renamed list: refused with exit 1', renamed.code === 1, `${renamed.code} ${renamed.out.slice(-300)}`);
 check('lane, renamed list: no server started and no turn played', !/starting codearts server/.test(renamed.out) && !renamed.turns && !renamed.state, renamed.out.slice(-300));
 check('lane refusal names the build model and the closest ID', /build, think fallback, step review model maas\/deepseek-v4\.1-flash-1017 is not/.test(renamed.out) && /maas\/deepseek-v4\.1-flash-0901/.test(renamed.out), renamed.out.slice(-300));
-check('lane, live list: starts and finishes', live.code === 0 && live.turns && /DONE/.test(live.out), `${live.code} ${live.out.slice(-300)}`);
-check('lane, unreachable /models: warns and finishes', offline.code === 0 && offline.turns && /could not check the MaaS model list/.test(offline.out), `${offline.code} ${offline.out.slice(-300)}`);
+check('lane, live list: starts and finishes', live.code === 0 && live.turns === 1 && /DONE/.test(live.out), `${live.code} ${live.out.slice(-300)}`);
+// ---- 4. a model that disappears after the start: the provider's "does not exist" error ends the lane at once ----
+check('"model does not exist" ends the lane on attempt 1 with exit 1', gone.code === 1 && gone.turns === 1 && gone.st?.result === 'failed', `${gone.code} turns=${gone.turns} ${gone.st?.result} ${gone.out.slice(-300)}`);
+check('it is a config interruption and no resume was tried', gone.st?.interruptions?.length === 1 && gone.st.interruptions[0].kind === 'config' && !/resume 1\//.test(gone.out), JSON.stringify(gone.st?.interruptions?.map((i) => i.kind)));
+check('the summary names the model ID', /config: model maas\/deepseek-v4\.1-flash-1017 does not exist/.test(gone.summary), gone.summary.split('\n')[0]);
+check('the lead hint names the model ID', /maas\/deepseek-v4\.1-flash-1017/.test(gone.st?.reason || ''), gone.st?.reason);
+check('lane, unreachable /models: warns and finishes', offline.code === 0 && offline.turns === 1 && /could not check the MaaS model list/.test(offline.out), `${offline.code} ${offline.out.slice(-300)}`);
 
 stub.close();
 fs.rmSync(tmp, { recursive: true, force: true });

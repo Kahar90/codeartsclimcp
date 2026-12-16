@@ -7,6 +7,7 @@
 //   rate       busy, 3 rate-limit retries, MessageAbortedError (what CodeArts does on a 429), idle
 //   net        busy, session error "TypeError: fetch failed", idle
 //   auth       writes a service=auth sign-in error to stdout (the server log) first, then like net
+//   nomodel    busy, session error "APIError: The model specified ... does not exist" (MaaS 404), idle
 //   steps:1,2  commits page<N>.html as "step N: thing N" for each listed N, FAKE_STEP_GAP_MS apart
 //              (default 6000), then answers
 //   fix        writes and commits `fixed` as "fix: make the check pass", then answers
@@ -145,7 +146,9 @@ function playBuild(sid) {
   }
   if (kind === 'auth') process.stdout.write('ERROR  2026-11-07T19:53:08.839 +1340ms service=auth "fake sign-in failure 503{}"\n');
   if (kind === 'rate') for (let a = 1; a <= 3; a++) later(sid, 100 * a, () => setStatus(sid, 'retry', { attempt: a, message: 'Too many requests, the rate limit is 1000000 tokens per minute.' }));
-  const err = kind === 'rate' ? { name: 'MessageAbortedError', data: { message: 'Aborted' } } : { name: 'UnknownError', data: { message: 'TypeError: fetch failed' } };
+  const err = kind === 'rate' ? { name: 'MessageAbortedError', data: { message: 'Aborted' } }
+    : kind === 'nomodel' ? { name: 'APIError', data: { message: 'The model specified by the model parameter in the request does not exist. See the MaaS API Reference and specify a valid model name.', statusCode: 404 } }
+    : { name: 'UnknownError', data: { message: 'TypeError: fetch failed' } };
   later(sid, 500, () => emit('session.error', { sessionID: sid, error: err }));
   later(sid, 700, () => finish(sid));
 }

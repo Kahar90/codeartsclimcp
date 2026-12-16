@@ -1,0 +1,24 @@
+// runner/errclass.mjs: the class of a session error, which decides how a lane recovers from it.
+//   rate       wait on the rate budget, no retry spent
+//   auth       stop at once with exit 3 (the lead runs ca auth)
+//   config     the provider rejected the model or configuration: stop at once with exit 1, no retry helps
+//   transport  retry with backoff (a network outage waits for the network instead)
+//   other      retry
+// Pure: the caller passes the last retry status it saw and the clock.
+
+// "model ... does not exist" stays inside one sentence and one JSON string, so a session-not-found 404 or a
+// "model" key elsewhere in the error never matches. A bare 404 is not a config error.
+const CONFIG = /ModelArts\.81009|\bmodel\b(?:(?!\.\s)[^"\n])*\bdoes not exist/i;
+
+export function classifyError(err, { lastRetry = null, now = Date.now() } = {}) {
+  const m = JSON.stringify(err || {});
+  // CodeArts retries a rate limit itself and then aborts the turn: the error is a bare
+  // MessageAbortedError, the reason is in the retry events just before it.
+  const recentRate = !!(lastRetry && now - lastRetry.at < 120000 && /429|rate.?limit|too many requests|quota|Queuing/i.test(lastRetry.message || ''));
+  if (/Abort/i.test(m) && recentRate) return 'rate';
+  if (/Authentication failed|MISSING_CREDENTIAL|\b401\b|\b403\b|AK\/SK|invalid.*credential/i.test(m)) return 'auth';
+  if (CONFIG.test(m)) return 'config';
+  if (/\b429\b|rate.?limit|too many requests|quota|Queuing/i.test(m)) return 'rate';
+  if (/timeout|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|\b50[0234]\b|Cannot connect|network/i.test(m)) return 'transport';
+  return 'other';
+}

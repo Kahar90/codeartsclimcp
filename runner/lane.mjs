@@ -8,6 +8,7 @@ import { authProblem } from './authsignal.mjs';
 import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, health, hhmmss, killTree, laneId, lanes, now, oneLine, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
+import { classifyError } from './errclass.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
 import { laneModelIssue } from './modelcheck.mjs';
@@ -849,17 +850,6 @@ export async function runLane(repoArg, task, opts = {}) {
       }
     }
   }
-  // CodeArts retries a rate limit itself and then aborts the turn: the error is a bare
-  // MessageAbortedError, the reason is in the retry events just before it.
-  const recentRate = () => !!(S.lastRetry && now() - S.lastRetry.at < 120000 && /429|rate.?limit|too many requests|quota|Queuing/i.test(S.lastRetry.message || ''));
-  const classify = (err) => {
-    const m = JSON.stringify(err || {});
-    if (/Abort/i.test(m) && recentRate()) return 'rate';
-    if (/Authentication failed|MISSING_CREDENTIAL|\b401\b|\b403\b|AK\/SK|invalid.*credential/i.test(m)) return 'auth';
-    if (/\b429\b|rate.?limit|too many requests|quota|Queuing/i.test(m)) return 'rate';
-    if (/timeout|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|socket|\b50[0234]\b|Cannot connect|network/i.test(m)) return 'transport';
-    return 'other';
-  };
   let pendingKick = null; // a kick consumed during backoff: its mode applies to the resume
   const waitInterruptible = async (sec, label) => {
     const until = now() + sec * 1000;
@@ -904,11 +894,11 @@ export async function runLane(repoArg, task, opts = {}) {
         if (label === 'build' || label === 'fix') S.buildSession = sid;
         continue;
       }
-      const rawCls = o.kind === 'error' ? classify(o.error) : o.kind;
+      const rawCls = o.kind === 'error' ? classifyError(o.error, { lastRetry: S.lastRetry, now: now() }) : o.kind;
       const what = o.kind === 'error' ? `${o.error.name || 'error'}: ${oneLine(o.error.data?.message || o.error.message || '', 200)}` : (o.what || o.kind);
       // The transport itself is down (DNS, connect, reset, unreachable, fetch failed): wait for the
       // network instead of spending a retry. Auth problems are handled separately below.
-      const netErr = o.kind === 'error' && rawCls !== 'auth' && isNetworkError(what);
+      const netErr = o.kind === 'error' && rawCls !== 'auth' && rawCls !== 'config' && isNetworkError(what);
       const cls = netErr ? 'transport' : rawCls;
       S.interruptions.push({ at: now(), phase: label, kind: cls, what }); save(true);
       // A rejected key can look like a plain 503 (AK/SK) or a maas/ authorization error: the classifier
@@ -918,6 +908,9 @@ export async function runLane(repoArg, task, opts = {}) {
         if (ap) { L(`  ! ${ap.message}`); S.keysMessage = ap.message; return { ok: false, sid, reason: 'auth', exit: 3, what: ap.message, keys: ap.message }; }
       }
       if (cls === 'auth') return { ok: false, sid, reason: 'auth', exit: 3, what };
+      // The provider rejected the model itself: every retry fails the same way, so stop now (exit 1, not the
+      // exit 3 that sends the lead to ca auth) and name the model.
+      if (cls === 'config') { L(`  ! model ${model} does not exist: ${what}`); return { ok: false, sid, reason: `config: model ${model} does not exist; run ca doctor for the available model IDs`, exit: 1, what }; }
       if (netErr) {
         const netWaitS = CFG.netWait > 0 ? CFG.netWait : 1800;
         let netLoggedAt = 0;
