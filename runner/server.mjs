@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { EXE, caEnv, redactEnv, freePort, now, sleep, killTree } from './common.mjs';
 import { profileMode, parseToolIds, applyCoreProfile } from './toolprofile.mjs';
@@ -14,6 +15,26 @@ import { reviewRoleEnv } from './reviewrole.mjs';
 const TOOL_IDS_PATH = '/experimental/tool/ids';
 const TOOL_IDS_TIMEOUT = 5000;
 const isPromptAsync = (method, p) => method === 'POST' && /\/prompt_async$/.test(p);
+
+// Cache-safe private server. Two CodeArts features rewrite earlier parts of the request on each new
+// user message, so the provider's prefix cache misses from that point: lazy tool loading moves the
+// deferred-tools reminder, and the memory feature toggles a "Memory updated" note at the end of the
+// system prompt. With both off, every request appends to the previous one. Memory is turned off
+// through a memory dir inside the lane dir, so the user's own memory and ~/.codeartsdoer stay as they
+// are. The title agent is off as well: nothing reads a lane session's title, and generating it cost
+// about 33.6k fresh tokens per lane.
+export function laneServerEnv(env, laneDir) {
+  let config = {};
+  if (env.OPENCODE_CONFIG_CONTENT) {
+    try { config = JSON.parse(env.OPENCODE_CONFIG_CONTENT); }
+    catch { throw new Error('lane server: OPENCODE_CONFIG_CONTENT is not valid JSON'); }
+  }
+  const memoryDir = path.join(laneDir, 'memory');
+  fs.mkdirSync(memoryDir, { recursive: true });
+  fs.writeFileSync(path.join(memoryDir, 'status.json'), JSON.stringify({ status: false }));
+  const agent = { ...config.agent, title: { ...config.agent?.title, disable: true } };
+  return { ...env, ENABLE_TOOL_LAZY_LOADING: 'false', OPENCODE_MEMORY_DIR: memoryDir, OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, agent }) };
+}
 
 // ---------- one private codearts server ----------
 export class Server {
@@ -50,11 +71,11 @@ export class Server {
     this.port = await freePort();
     this.pw = this.pw || crypto.randomBytes(16).toString('hex');
     this.url = `http://127.0.0.1:${this.port}`;
-    // One child env for this private server, scoped by the reviewer role (agent.plan only), used for
-    // both the actual spawn and the redacted CA_DUMP_ENV, so what is debugged is what is spawned and
-    // no secret is written. The role is wired here and only here: global caEnv and user config stay
-    // untouched.
-    const childEnv = reviewRoleEnv(caEnv({ CODEARTS_SERVER_PASSWORD: this.pw }));
+    // One child env for this private server, scoped by the reviewer role (agent.plan only) and made
+    // cache-safe (laneServerEnv), used for both the actual spawn and the redacted CA_DUMP_ENV, so what
+    // is debugged is what is spawned and no secret is written. Both are wired here and only here:
+    // global caEnv and user config stay untouched. The lane dir is the folder that holds server.log.
+    const childEnv = laneServerEnv(reviewRoleEnv(caEnv({ CODEARTS_SERVER_PASSWORD: this.pw })), path.dirname(this.logFile));
     if (process.env.CA_DUMP_ENV) fs.writeFileSync(process.env.CA_DUMP_ENV, JSON.stringify({ env: redactEnv(childEnv), cwd: this.cwd }, null, 1));
     const out = fs.openSync(this.logFile, 'a');
     try {

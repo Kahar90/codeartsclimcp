@@ -117,7 +117,7 @@ try {
     const src = fs.readFileSync(path.join(ROOT, 'runner', 'server.mjs'), 'utf8');
     const start = src.slice(src.indexOf('async start()'), src.indexOf('async api('));
     check('server imports the review role wrapper', /import\s*\{\s*reviewRoleEnv\s*\}\s*from\s*'\.\/reviewrole\.mjs'/.test(src));
-    check('server start computes one child env via reviewRoleEnv', /reviewRoleEnv\(caEnv\(/.test(start));
+    check('server start computes one child env via reviewRoleEnv', /laneServerEnv\(reviewRoleEnv\(caEnv\(/.test(start));
     check('server spawn uses that single child env', /env:\s*childEnv\b/.test(start) && !/env:\s*caEnv\(/.test(start));
     check('the redacted env dump uses the same child env', /redactEnv\(childEnv\)/.test(start));
     const common = fs.readFileSync(path.join(ROOT, 'runner', 'common.mjs'), 'utf8');
