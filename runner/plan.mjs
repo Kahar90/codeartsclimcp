@@ -192,15 +192,16 @@ const findPlan = (q) => {
   return r.hit;
 };
 export function planViews() { return withRegistrySnapshot(() => plansSnapshot().map(planView)); }
+// Pure plan list read shared by the CLI and MCP.
+export function planList(args = []) {
+  const all = planViews();
+  if (args.includes('--json')) return JSON.stringify(all, null, 2);
+  if (!all.length) return 'no plan registered (ca plan <repo>/tasks/plan.json)';
+  return all.map((p) => `${p.id.padEnd(24)} ${p.state.padEnd(10)} ${p.title}  (${p.summary})  time ${fmtDur(p.time && p.time.totalMs)}`).join('\n');
+}
 export async function cmdPlan(args) {
   const sub = args[0];
-  if (sub === 'list' || sub === 'ls') {
-    const all = planViews();
-    if (args.includes('--json')) return console.log(JSON.stringify(all, null, 2));
-    if (!all.length) return console.log('no plan registered (ca plan <repo>/tasks/plan.json)');
-    for (const p of all) console.log(`${p.id.padEnd(24)} ${p.state.padEnd(10)} ${p.title}  (${p.summary})  time ${fmtDur(p.time && p.time.totalMs)}`);
-    return;
-  }
+  if (sub === 'list' || sub === 'ls') return console.log(planList(args));
   if (sub === 'update') {
     // The patch comes from --patch <json>, --patch-file <file> or --patch - (JSON on stdin). The file
     // and stdin forms exist because Windows PowerShell splits a JSON argument on its spaces.

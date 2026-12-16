@@ -272,13 +272,22 @@ export function controlTarget(q, verb, usage) {
   if (process.env.CA_IN_LANE && process.env.CA_IN_LANE === l.id) die(`refused: lane ${l.id} cannot ${verb} itself; lane control is for the lead`, 2);
   return l;
 }
-export function findLane(q) {
+export function laneLookup(q) {
   const all = lanes();
-  if (!q) { const runningLanes = all.filter((l) => !l.s.result); if (runningLanes.length === 1) return runningLanes[0]; die('which lane? ' + all.map((l) => l.id).join(', '), 2); }
+  if (!q) {
+    const running = all.filter((l) => !l.s.result);
+    if (running.length === 1) return { lane: running[0] };
+    return { error: 'which lane? ' + all.map((l) => l.id).join(', '), code: 2 };
+  }
   const r = pickOne(all, q, (l) => l.id, (l) => l.task);
-  if (r.matches) die(`ambiguous lane "${q}": matches ${r.matches.join(', ')}; use the full id`, 2);
-  if (!r.hit) die(`no lane matches "${q}". Lanes: ${all.map((l) => l.id).join(', ') || '(none)'}`, 2);
-  return r.hit;
+  if (r.matches) return { error: `ambiguous lane "${q}": matches ${r.matches.join(', ')}; use the full id`, code: 2 };
+  if (!r.hit) return { error: `no lane matches "${q}". Lanes: ${all.map((l) => l.id).join(', ') || '(none)'}`, code: 2 };
+  return { lane: r.hit };
+}
+export function findLane(q) {
+  const result = laneLookup(q);
+  if (result.error) die(result.error, result.code);
+  return result.lane;
 }
 // Server side acknowledgement of finished lanes (Control room). acks.json maps a lane id to the
 // finishedAt that was acknowledged, so a lane resumed and finished again reads as unseen.
