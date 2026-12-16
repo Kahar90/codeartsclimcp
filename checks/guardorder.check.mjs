@@ -35,7 +35,7 @@ const git = (repo, ...args) => {
 // the sandbox commit refusal. The runner adds the lane-ignore .gitignore on its own.
 const makeRepo = (name, { turns = ['ok'], refusedCommit = false, check = 'node -e 0', files = {} } = {}) => {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
-  const fake = refusedCommit ? fakeSrc.replace("answer(sid, 'done'); setTimeout", `answer(sid, ${JSON.stringify(refused)}); setTimeout`) : fakeSrc;
+  const fake = refusedCommit ? fakeSrc.replace("answer(sid, process.env.FAKE_CHAIN_REPLY || 'done'); setTimeout", `answer(sid, ${JSON.stringify(refused)}); setTimeout`) : fakeSrc;
   fs.writeFileSync(path.join(repo, 'serve'), fake);
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(turns));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\n');
