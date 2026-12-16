@@ -74,6 +74,8 @@ async function lane(name, brief, script, env = {}, extra = {}) {
     prompts: jsonl(path.join(repo, 'fake-prompts.log')), aborts: read('fake-aborts.log'), status: g('status', '--porcelain').stdout };
 }
 const span = (gates) => Math.max(...gates.map((g) => g.at + (g.ms || 0))) - Math.min(...gates.map((g) => g.at));
+// Sequential: each gate starts after the previous one ended (no overlap), whatever the machine load.
+const sequential = (gates) => gates.every((x, k) => k === 0 || x.at >= gates[k - 1].at + (gates[k - 1].ms || 0));
 const orderOf = (gates) => JSON.stringify(gates.map((g) => g.gate));
 
 // Every scenario is independent (own repo, shared registry), so start them all first and await the pool.
@@ -159,8 +161,8 @@ check('M the CHECK_PARALLEL env var overrides the brief line',
 
 // O: CHECK_PARALLEL=0 in the env must force the sequential path over a brief value (the env wins).
 check('O CHECK_PARALLEL=0 forces sequential over the brief value',
-  o0.code === 0 && o0.gates.length === 4 && o0.gates.every((x) => x.ok) && orderOf(o0.gates) === JSON.stringify(SLOW) && span(o0.gates) > parSpan * 2,
-  `span ${span(o0.gates)} parallel ${parSpan}`);
+  o0.code === 0 && o0.gates.length === 4 && o0.gates.every((x) => x.ok) && orderOf(o0.gates) === JSON.stringify(SLOW) && sequential(o0.gates),
+  `starts/ends ${JSON.stringify(o0.gates.map((x) => [x.at, x.at + (x.ms || 0)]))}`);
 
 // P: in a parallel run every line that ran is recorded in the gates, not only up to the first failure.
 check('P a parallel run records every CHECK line that ran, in CHECK order',

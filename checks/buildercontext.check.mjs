@@ -121,7 +121,7 @@ try {
   check('the packet is not repeated in later prompts', count(allBuild, CONTEXT_MARKER) === 1, `buildPrompts=${build.length}`);
   check('the packet never carries the secret file', !initial.includes('SECRET_DO_NOT_INCLUDE') && !allBuild.includes('SECRET_DO_NOT_INCLUDE'));
   check('the full original brief is still sent intact', initial.includes('Goal: context packet') && initial.includes('1. Write out.txt') && /node tasks\/work\.lane\/check\.mjs/.test(initial));
-} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+} finally { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {} } // a lingering fake server can hold the dir (EBUSY on Windows); cleanup is not the contract
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;
