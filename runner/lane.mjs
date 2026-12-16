@@ -210,7 +210,7 @@ export async function runLane(repoArg, task, opts = {}) {
     tokens: emptyTokens(), tokensBy: { build: emptyTokens(), review: emptyTokens(), other: emptyTokens() }, tokensByModel: {},
     commits: 0, steps: stepCount, checks,
     interruptions: [], steers: [], permissions: [], gates: [], errors: [], outside: [], anomalies: [], verdict: null, result: null, exitCode: null,
-    stepReviews: [], stepReviewContinues: 0, workerChecks: [], reviewRounds: [], questions: [], blocker: null, blockerClearedAt: 0, lastCommitAt: 0, commitsSeen: 0, stepSeen: 0, noCommitAckAt: 0, briefWarnings,
+    stepReviews: [], stepReviewContinues: 0, workerChecks: [], reviewRounds: [], questions: [], blocker: null, blockerClearedAt: 0, lastCommitAt: 0, commitsSeen: 0, stepSeen: 0, noCommitAckAt: 0, briefWarnings, steerError: null,
   };
   if (resumed) {
     const runs = [...(resumed.runs || []), { startedAt: resumed.runStartedAt || resumed.startedAt, finishedAt: resumed.finishedAt, result: resultOf(resumed), reason: resumed.reason || '' }];
@@ -563,22 +563,46 @@ export async function runLane(repoArg, task, opts = {}) {
     let files = []; try { files = fs.readdirSync(path.join(dir, 'inbox')).filter((f) => f.endsWith('.txt')).sort(); } catch {}
     // A step-review finding is for the builder only: leave it for the builder, never steer a review session.
     if (!builderSessions.has(sid)) files = files.filter((f) => !/stepreview/i.test(f));
+    let delivered = 0;
     for (const f of files) {
-      const fp = path.join(dir, 'inbox', f); let text = ''; try { text = fs.readFileSync(fp, 'utf8').trim(); fs.rmSync(fp); } catch { continue; }
-      if (!text) continue;
+      const fp = path.join(dir, 'inbox', f); let text = ''; try { text = fs.readFileSync(fp, 'utf8').trim(); } catch { continue; }
+      if (!text) { try { fs.rmSync(fp, { force: true }); } catch {} continue; }
       const by = /stepreview/i.test(f) ? 'step review' : /question|sleep|helper|nudge/i.test(f) ? 'runner notice' : 'ca steer';
       if (by === 'step review') lastPumpHadStepReview = true;
-      // A lead steer queued after the blocker clears it: the person answered the worker's question.
+      // Decide which blocker this steer answers BEFORE sending: a lead steer queued after the blocker
+      // (its timestamp newer than the blocker) cleared it. Remember the exact blocker so a newer one
+      // raised while the delivery is in flight stays open.
+      let answers = null;
       if (S.blocker && by === 'ca steer') {
         const at = Number((f.match(/^(\d+)/) || [])[1]) || 0;
-        // A steer answers the blocker; a steered wrapper stall stays muted for that same request.
-        if (at > S.blocker.at) { if (S.blocker.kind === 'check-wrapper' && S.blocker.key) S.wrapperMuteKey = S.blocker.key; clearBlocker('steer delivered'); }
+        if (at > S.blocker.at) answers = S.blocker;
       }
+      // Send first: the file, the answered blocker and the failure stay put until prompt_async accepts
+      // it, so a lead steer is never lost before the server takes it. A rejection keeps everything and
+      // stops pumping this tick; the next tick tries the same file again.
+      try {
+        await send(sid, `Message from the lead (steering, applies on top of the brief): ${text}`, curModel, curAgent);
+      } catch (err) {
+        const error = oneLine((err && err.message) || String(err), 300);
+        S.steerError = { at: now(), file: f, error };
+        S.activity = `steer not delivered: ${error}`;
+        save(true);
+        L(`  ! steer not delivered (${f}): ${error}`);
+        break;
+      }
+      // Accepted: delete the file, record the steer and clear only the blocker this steer answered, so a
+      // blocker raised during the delivery stays open.
+      try { fs.rmSync(fp, { force: true }); } catch {}
+      if (answers && S.blocker && S.blocker.at === answers.at) {
+        if (answers.kind === 'check-wrapper' && answers.key) S.wrapperMuteKey = answers.key;
+        clearBlocker('steer delivered');
+      }
+      S.steerError = null;
       L('>> steer:'); block('» ', text); S.steers.push({ at: now(), by, phase: S.phase, text: oneLine(text, 500) });
       process.stdout.write(`[${task} ${hhmmss()}] steer received: ${oneLine(text, 100)}\n`);
-      await send(sid, `Message from the lead (steering, applies on top of the brief): ${text}`, curModel, curAgent);
+      delivered++;
     }
-    return files.length;
+    return delivered;
   };
   const inboxStepReviewFiles = () => { try { return fs.readdirSync(path.join(dir, 'inbox')).filter((f) => f.endsWith('.txt') && /stepreview/i.test(f)); } catch { return []; } };
 
