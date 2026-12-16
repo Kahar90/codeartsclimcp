@@ -226,15 +226,14 @@ export function cmdBriefCheck(args) {
   if (!warnings.length) console.log('brief: no warnings');
   else for (const t of briefWarningLines(warnings)) console.log(`brief warning: ${t}`);
 }
-// `ca workspace <repo> <task>`: prepare a parallel lane workspace as a LOCAL CLONE
-// (../<repo-name>-wt-<task>) on a new branch lane/<task>, from --from (default: the repo's current
-// branch). A clone keeps .git inside the lane folder, so the CodeArts sandbox can commit there; a
-// git worktree keeps its git dir in the main repo (outside the folder) and every sandboxed commit
-// fails with "Permission denied". `--land` fetches lane/<task> from the clone into <repo>, merges it
-// (refusing on a dirty main tree), then deletes the clone folder.
+// `ca workspace <repo> <task>`: a local clone (../<repo-name>-wt-<task>) on lane/<task>, so the
+// sandboxed worker can commit. `--land` merges it back with --no-ff, or with `--squash` one commit;
+// clean main, index and clone are required and the clone is kept on failure.
 export function cmdWorkspace(args) {
-  const usage = 'usage: ca workspace <repo> <task> [--from <branch>] | ca workspace --land <repo> <task>';
+  const usage = 'usage: ca workspace <repo> <task> [--from <branch>] | ca workspace --land [--squash] <repo> <task>';
   const land = args.includes('--land');
+  const squash = args.includes('--squash');
+  if (squash && !land) die('--squash needs --land', 2);
   const fi = args.indexOf('--from');
   const from = fi >= 0 ? args[fi + 1] : '';
   if (fi >= 0 && (!from || from.startsWith('--'))) die(usage, 2);
@@ -245,6 +244,7 @@ export function cmdWorkspace(args) {
   if (!git(repo, 'rev-parse', '--git-dir')) die(`not a git repo: ${repo}`, 2);
   const branch = `lane/${task}`;
   const clone = path.join(path.dirname(repo), `${path.basename(repo)}-wt-${task}`);
+  const title = oneLine(path.basename(task).replace(/[-_]+/g, ' ').replace(/^step\s*\d+\s*[:.-]?\s*/i, ''), 72) || 'lane work';
   const run = (cwd, ...gargs) => spawnSync('git', gargs, { cwd, encoding: 'utf8', windowsHide: true });
   const fail = (what, r) => die(`${what}: ${oneLine(String((r.stderr || '') + (r.stdout || '')).trim(), 300)}`, 1);
   if (land) {
@@ -252,12 +252,25 @@ export function cmdWorkspace(args) {
     // tasks/ holds the plan and lane logs the lead and runner update while lanes run: they never block a land.
     const dirtyTree = git(repo, 'status', '--porcelain', '--', '.', ':!tasks');
     if (dirtyTree) die(`main tree is dirty in ${repo}: commit or stash first, then land\n${oneLine(dirtyTree, 200)}`, 1);
+    const dirtyClone = run(clone, 'status', '--porcelain', '--', '.', ':!tasks');
+    if (dirtyClone.status !== 0) fail('cannot check clone', dirtyClone);
+    if (dirtyClone.stdout.trim()) die(`workspace clone is dirty in ${clone}: commit or stash first, then land\n${oneLine(dirtyClone.stdout, 200)}`, 1);
+    const stagedBefore = run(repo, 'diff', '--cached', '--quiet');
+    if (stagedBefore.status !== 0) die(`main index has pre-staged changes in ${repo}: unstage or commit first, then land`, 1);
     const f = run(repo, 'fetch', clone, branch);
     if (f.status !== 0) fail('git fetch failed', f);
-    const m = run(repo, 'merge', '--no-ff', 'FETCH_HEAD');
-    if (m.status !== 0) die(`git merge failed (resolve it in ${repo}): ${oneLine(String((m.stderr || '') + (m.stdout || '')).trim(), 300)}`, 1);
+    if (squash) {
+      const sq = run(repo, 'merge', '--squash', 'FETCH_HEAD');
+      if (sq.status !== 0) die(`git squash failed (resolve it in ${repo}): ${oneLine(String((sq.stderr || '') + (sq.stdout || '')).trim(), 300)}`, 1);
+      const c = run(repo, 'commit', '-qm', title);
+      if (c.status !== 0) fail('git squash commit failed', c);
+    } else {
+      const subject = oneLine(`Merge ${branch}`, 72);
+      const m = run(repo, 'merge', '--no-ff', '-m', subject, 'FETCH_HEAD');
+      if (m.status !== 0) die(`git merge failed (resolve it in ${repo}): ${oneLine(String((m.stderr || '') + (m.stdout || '')).trim(), 300)}`, 1);
+    }
     fs.rmSync(clone, { recursive: true, force: true });
-    console.log(`landed ${branch} into ${repo}`);
+    console.log(`landed ${branch} into ${repo}${squash ? ' (squashed)' : ''}`);
     console.log(`removed ${clone}`);
     const log = git(repo, 'log', '--oneline', '-1');
     if (log) console.log(`head: ${log}`);
@@ -280,6 +293,7 @@ export function cmdWorkspace(args) {
   console.log(`start the lane: ca lane ${clone} ${task} --detach`);
   console.log(`merge back: git -C ${repo} fetch ${clone} ${branch} && git -C ${repo} merge --no-ff FETCH_HEAD`);
   console.log(`or: ca workspace --land ${repoArg} ${task}`);
+  console.log(`squash into one commit: ca workspace --land --squash ${repoArg} ${task}`);
 }
 // Preflight for engineers and agents: every row is ok | warn | fail, secrets are never printed.
 // Shared by `ca doctor` and the dashboard's GET /api/doctor (same function, no subprocess).

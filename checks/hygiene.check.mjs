@@ -92,9 +92,43 @@ gitDo(clone2, 'add', '-A'); gitDo(clone2, 'commit', '-q', '-m', 'step 1: more wo
 fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x\n');
 const dirtyLand = ca(['workspace', '--land', repo, 'feat2']);
 check('--land refuses a dirty main tree (exit 1)', dirtyLand.code === 1 && /dirty/i.test(dirtyLand.err + dirtyLand.out), `exit ${dirtyLand.code} ${(dirtyLand.err + dirtyLand.out).slice(0, 120)}`);
+check('--land keeps the clone after a dirty main refusal', fs.existsSync(path.join(clone2, 'work2.txt')));
 fs.rmSync(path.join(repo, 'dirty.txt'), { force: true });
 const cleanLand = ca(['workspace', '--land', repo, 'feat2']);
 check('--land succeeds once the main tree is clean', cleanLand.code === 0 && !fs.existsSync(clone2), `exit ${cleanLand.code}`);
+
+// --land --squash folds a two-step lane into one commit with a clean task title.
+fs.writeFileSync(path.join(repo, 'tasks', 'feat-four.md'), '1. One. Commit.\n2. Two. Commit.\n');
+const clone4 = path.join(tmp, 'demo-repo-wt-feat-four');
+ca(['workspace', repo, 'feat-four']);
+gitDo(repo, 'add', '-A'); gitDo(repo, 'commit', '-q', '-m', 'brief: feat-four');
+fs.writeFileSync(path.join(clone4, 'one.txt'), '1\n');
+gitDo(clone4, 'add', '-A'); gitDo(clone4, 'commit', '-q', '-m', 'step 1: first');
+fs.writeFileSync(path.join(clone4, 'two.txt'), '2\n');
+gitDo(clone4, 'add', '-A'); gitDo(clone4, 'commit', '-q', '-m', 'step 2: second');
+const before = Number(gitOut(repo, 'rev-list', '--count', 'HEAD'));
+fs.writeFileSync(path.join(repo, 'tasks', 'local.md'), 'keep staged\n');
+gitDo(repo, 'add', 'tasks/local.md');
+const stagedLand = ca(['workspace', '--land', '--squash', repo, 'feat-four']);
+check('squash preserves staged task files and clone', stagedLand.code === 1 && fs.existsSync(clone4) &&
+  gitOut(repo, 'diff', '--cached', '--name-only') === 'tasks/local.md');
+gitDo(repo, 'restore', '--staged', 'tasks/local.md');
+const sqLand = ca(['workspace', '--land', '--squash', repo, 'feat-four']);
+const after = Number(gitOut(repo, 'rev-list', '--count', 'HEAD'));
+const sqSubject = gitOut(repo, 'log', '-1', '--format=%s');
+check('--land --squash lands two lane steps as one commit', sqLand.code === 0 && after === before + 1, `exit ${sqLand.code} ${(sqLand.out + sqLand.err).slice(0, 140)}`);
+check('--squash subject is a clean title from the task', sqSubject === 'feat four', sqSubject);
+check('--squash keeps both changes and removes the clone', fs.existsSync(path.join(repo, 'one.txt')) && fs.existsSync(path.join(repo, 'two.txt')) && !fs.existsSync(clone4));
+
+// A dirty clone is refused and its uncommitted work is preserved.
+fs.writeFileSync(path.join(repo, 'tasks', 'feat-five.md'), '1. Work. Commit.\n');
+const clone5 = path.join(tmp, 'demo-repo-wt-feat-five');
+ca(['workspace', repo, 'feat-five']);
+gitDo(repo, 'add', '-A'); gitDo(repo, 'commit', '-q', '-m', 'brief: feat-five');
+fs.writeFileSync(path.join(clone5, 'wip.txt'), 'uncommitted\n');
+const dirtyClone = ca(['workspace', '--land', '--squash', repo, 'feat-five']);
+check('--land refuses a dirty clone (exit 1)', dirtyClone.code === 1 && /dirty/i.test(dirtyClone.err + dirtyClone.out), `exit ${dirtyClone.code} ${(dirtyClone.err + dirtyClone.out).slice(0, 120)}`);
+check('--land keeps the dirty clone and its work', fs.existsSync(path.join(clone5, 'wip.txt')));
 
 // ---------- (c) doctor warns on a worktree (git dir outside the lane folder) ----------
 const wt = path.join(tmp, 'wt');

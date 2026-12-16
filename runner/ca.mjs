@@ -29,7 +29,8 @@
 //                                  warnings never block a lane; --json prints {warnings: [...]}
 //        ca workspace <repo> <task> [--from <branch>]   prepare a parallel lane workspace as a local
 //                                  clone (../<repo-name>-wt-<task>) on branch lane/<task>; --land merges
-//                                  that branch back into <repo> and deletes the clone
+//                                  that branch back into <repo> (--no-ff) and deletes the clone;
+//                                  --land --squash folds all lane steps into one commit titled from <task>
 //        ca doctor [--json] [<repo>]       preflight: node, codearts, credentials, git, trust, shell
 //        ca setup <harness> [repo] [--user]   write MCP + rules config for claude|kiro|cursor|codex|vscode|opencode
 //        ca onboard [--harness h] [--repo dir] [--yes] [--smoke] [--dry-run] [--json]   guided first-run setup
