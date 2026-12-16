@@ -21,6 +21,18 @@
 //   { write: ['rel=text'] }   write the files, no commit (a dirty tree during review)
 //   { busyAfter: MS }         after the turn goes idle, flip the session busy (busy-reuse fallback)
 //   { errorAfter: MS }        after the turn goes idle, emit a session error (error-reuse fallback)
+//   { retry: 'TEXT' }         the review session reports a model-service retry with TEXT as it starts
+// Env hooks:
+//   FAKE_PROMPT_FAIL=REGEX    prompt_async answers HTTP 500 for prompts whose text matches (logged to
+//                             fake-prompt-fails.log, not fake-prompts.log); FAKE_PROMPT_FAIL_N limits it to
+//                             the first N matching prompts
+//   FAKE_PROMPT_DELAY=REGEX   prompt_async for matching prompts answers after FAKE_PROMPT_DELAY_MS (default
+//                             5000); the prompt is logged and played only then
+//   FAKE_CHAIN_REPLY=TEXT     a chained turn answers TEXT instead of "done" (a worker reply the runner reads)
+//   FAKE_TOKENS=1             every answer ends with a step-finish part: input 100, output 20, reasoning 5,
+//                             cache read 1000, cache write 0
+//   FAKE_DELTAS=N             every chained part first streams N message.part.updated events whose part
+//                             type is tool-request-delta (what CodeArts sends while a tool call is written)
 // /session/:id/message returns every assistant message for the session (with its stable id).
 // A prompt sent to a busy session is queued and played when the turn ends (steering).
 // Logs in the cwd: fake-turns.log (one scenario per line), fake-prompts.log (JSON per prompt:
@@ -35,7 +47,7 @@ let script = ['ok']; try { script = JSON.parse(fs.readFileSync('fake-script.json
 let reviews = []; try { reviews = JSON.parse(fs.readFileSync('fake-review.json', 'utf8')); } catch {}
 const stepGap = Number(process.env.FAKE_STEP_GAP_MS || 6000);
 const reviewMs = Number(process.env.FAKE_REVIEW_MS || 2000);
-let turn = 0; const status = {}; const clients = new Set(); let n = 0;
+let turn = 0, promptFails = 0; const status = {}; const clients = new Set(); let n = 0;
 const agentOf = {}; const queue = {}; const answers = {}; const timers = {};
 // Per-session assistant messages, each with a STABLE message id: the runner uses the id to prove a
 // reused reviewer session produced a NEW reply instead of replaying a cached verdict.
@@ -50,6 +62,7 @@ const answer = (sid, text, opts = {}) => {
   const part = { id: `p${++n}`, sessionID: sid, ...(mid ? { messageID: mid } : {}), type: 'text', text, time: { end: Date.now() } };
   (msgs[sid] ||= []).push({ info: { ...(mid ? { id: mid } : {}), role: 'assistant' }, parts: [part] });
   emit('message.part.updated', { part });
+  if (process.env.FAKE_TOKENS === '1') emit('message.part.updated', { part: { id: `p${++n}`, sessionID: sid, ...(mid ? { messageID: mid } : {}), type: 'step-finish', tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 1000, write: 0 } } } });
 };
 const finish = (sid) => {
   setStatus(sid, 'idle');
@@ -60,6 +73,7 @@ function playReview(sid, text) {
   const hit = reviews.find(([re]) => new RegExp(re, 'i').test(text));
   const opts = (hit && hit.length > 2 && hit[2]) || {};
   const ms = /STEP VERDICT/.test(text) && process.env.FAKE_STEP_REVIEW_MS ? Number(process.env.FAKE_STEP_REVIEW_MS) : reviewMs;
+  if (opts.retry) { setStatus(sid, 'retry', { attempt: 1, message: String(opts.retry) }); later(sid, 300, () => setStatus(sid, 'busy')); }
   later(sid, ms, () => {
     // A reviewer-time mutation: write (and optionally commit) files while the review turn runs. Used to
     // prove the runner revalidates HEAD and the work tree after the review.
@@ -91,10 +105,17 @@ function playReview(sid, text) {
 //   noise:K    commits noise<K>.txt as "wip: noise K" (a commit that is not a step)
 //   write:REL=TEXT  writes TEXT to REL (relative to the repo), no commit
 //   ask:TEXT   asks the lead a question (question.asked); rejections land in fake-questions.log
+//   stage:REL  stages REL (git add REL), no commit
+//   stepfile:K writes page<K>.html and commits only that file as "step K: thing K" (other changes stay)
+//   abortturn  ends the turn with a bare MessageAbortedError session error (no retries before it)
 async function playChain(sid, kind) {
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
   for (const part of kind.split('+')) {
     const [verb, arg = ''] = [part.split(':')[0], part.split(':').slice(1).join(':')];
+    if (verb === 'abortturn') { emit('session.error', { sessionID: sid, error: { name: 'MessageAbortedError', data: { message: 'Aborted' } } }); setTimeout(() => finish(sid), 300); return; }
+    if (verb === 'stage') { git('add', '--', arg); continue; }
+    if (verb === 'stepfile') { fs.writeFileSync(`page${arg}.html`, `<p>thing ${arg}</p>\n`); git('add', '--', `page${arg}.html`); git('commit', '-qm', `step ${arg}: thing ${arg}`, '--', `page${arg}.html`); continue; }
+    for (let d = 0; d < Number(process.env.FAKE_DELTAS || 0); d++) emit('message.part.updated', { part: { id: `p${++n}`, sessionID: sid, messageID: `m${n}`, type: 'tool-request-delta', callID: `c${n}`, tool: 'bash' }, delta: `{"command":"${d}` });
     if (verb === 'commit') { fs.writeFileSync(`page${arg}.html`, `<p>thing ${arg}</p>\n`); git('add', '-A'); git('commit', '-qm', `step ${arg}: thing ${arg}`); }
     else if (verb === 'wait') await sleepMs(Number(arg));
     else if (verb === 'noise') { fs.writeFileSync(`noise${arg}.txt`, `noise ${arg}\n`); git('add', '-A'); git('commit', '-qm', `wip: noise ${arg}`); }
@@ -120,12 +141,12 @@ async function playChain(sid, kind) {
     }
     emit('message.part.updated', { part: { id: `p${++n}`, sessionID: sid, messageID: `m${n}`, type: 'tool', callID: `c${n}`, tool: 'bash', state: { status: 'completed', input: { command: part }, output: 'ok' } } });
   }
-  answer(sid, 'done'); setTimeout(() => finish(sid), 300);
+  answer(sid, process.env.FAKE_CHAIN_REPLY || 'done'); setTimeout(() => finish(sid), 300);
 }
 function playBuild(sid) {
   const kind = String(script[Math.min(turn, script.length - 1)]); turn++;
   fs.appendFileSync('fake-turns.log', `${kind}\n`);
-  if (/^(commit|run|wait|decide|toolerr|bash|shfail|shok|decideopen|read|edit):/.test(kind) || kind.includes('+')) { playChain(sid, kind); return; }
+  if (/^(commit|run|wait|decide|toolerr|bash|shfail|shok|decideopen|read|edit|write|stage|stepfile):/.test(kind) || kind === 'abortturn' || kind.includes('+')) { playChain(sid, kind); return; }
   if (kind === 'ok') { later(sid, 300, () => answer(sid, 'done')); later(sid, 600, () => finish(sid)); return; }
   if (kind.startsWith('steps:')) {
     const ns = kind.slice(6).split(',').map((x) => x.trim()).filter(Boolean);
@@ -180,10 +201,19 @@ http.createServer((req, res) => {
       const text = (b.parts || []).map((x) => x.text || '').join('\n');
       if (b.agent) agentOf[sid] = b.agent;
       const p = { agent: b.agent || agentOf[sid] || '', text };
-      fs.appendFileSync('fake-prompts.log', JSON.stringify({ t: Date.now(), sid, agent: p.agent, text }) + '\n');
-      json({});
-      if (status[sid]?.type === 'busy' || status[sid]?.type === 'retry') (queue[sid] ||= []).push(p);
-      else setTimeout(() => start(sid, p), 400);
+      if (process.env.FAKE_PROMPT_FAIL && new RegExp(process.env.FAKE_PROMPT_FAIL, 'i').test(text) && promptFails < Number(process.env.FAKE_PROMPT_FAIL_N || Infinity)) {
+        promptFails++;
+        fs.appendFileSync('fake-prompt-fails.log', JSON.stringify({ t: Date.now(), sid, agent: p.agent, text }) + '\n');
+        return json({ error: 'injected prompt_async failure' }, 500);
+      }
+      const accept = () => {
+        fs.appendFileSync('fake-prompts.log', JSON.stringify({ t: Date.now(), sid, agent: p.agent, text }) + '\n');
+        json({});
+        if (status[sid]?.type === 'busy' || status[sid]?.type === 'retry') (queue[sid] ||= []).push(p);
+        else setTimeout(() => start(sid, p), 400);
+      };
+      if (process.env.FAKE_PROMPT_DELAY && new RegExp(process.env.FAKE_PROMPT_DELAY, 'i').test(text)) setTimeout(accept, Number(process.env.FAKE_PROMPT_DELAY_MS || 5000));
+      else accept();
       return;
     }
     m = u.pathname.match(/^\/session\/([^/]+)\/abort$/);
