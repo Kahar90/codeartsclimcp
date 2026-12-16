@@ -1,4 +1,7 @@
-// A long review must not consume the next fix phase's no-progress allowance.
+// A long review must not consume the next fix phase's no-progress allowance. The lane takes about 46 s of
+// real time (two 12 s fake reviews, a fix round and the gates); the wait allows 140 s so a loaded
+// machine cannot time it out. A false no-progress alert still fails at once (ca wait exits 11, not 0).
+import './lib/offline.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,14 +30,14 @@ const env = {
   CA_SETTINGS: path.join(tmp, 'settings.json'), CA_DASH: '0',
   CODEARTS_EXE: process.execPath, CODEARTS_CLI_AK: 'fake', CODEARTS_CLI_SK: 'fake',
   MAAS_API_KEY: 'fixture-only', STEP_REVIEW: '0', NO_REVIEW: '0', THINK_S: '0',
-  NO_COMMIT_S: '10', FAKE_REVIEW_MS: '12000', LANE_TIMEOUT: '90', CA_TOOL_PROFILE: 'full',
+  NO_COMMIT_S: '10', FAKE_REVIEW_MS: '12000', LANE_TIMEOUT: '240', CA_TOOL_PROFILE: 'full',
 };
 const ca = (...args) => spawnSync(process.execPath, [path.join(root, 'runner/ca.mjs'), ...args], {
-  cwd: repo, env, encoding: 'utf8', timeout: 60000,
+  cwd: repo, env, encoding: 'utf8', timeout: 150000,
 });
 try {
   assert.equal(ca('lane', repo, 'work', '--detach').status, 0);
-  const result = ca('wait', 'work--work', '--timeout', '50', '--quiet');
+  const result = ca('wait', 'work--work', '--timeout', '140', '--quiet');
   assert.equal(result.status, 0, 'an actively progressing fix must not inherit review time: ' + result.stdout);
   const state = JSON.parse(fs.readFileSync(path.join(repo, 'tasks/work.lane/state.json'), 'utf8'));
   assert.equal(state.result, 'done');
