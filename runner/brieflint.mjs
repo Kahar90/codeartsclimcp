@@ -12,6 +12,24 @@ const SCRIPT_RE = /\b(?:node|python|python3|bash|sh)\b\s+(?:"([^"]+\.[A-Za-z0-9]
 // weak-check: a CHECK line that cannot go red when the step is wrong. no-check: steps but no CHECK line.
 // A CHECK that ends by discarding its exit code always passes.
 const SWALLOW_RE = /(?:\|\||;)\s*(?:true|:|exit\s+0)\s*$/;
+// The exit code of `a | b`, `a; b` or `a || b` is b's (the runner sets no pipefail), so a CHECK whose last
+// command after one of those only shows or trims output always passes.
+const PASSIVE_RE = /^(?:tail|head|cat|echo|printf|true|:|tee|sort|uniq|wc|less|more|exit\s+0|grep\s+(?:-\w*\s+)*-\w*v)\b/i;
+// Top-level `|`, `||`, `;`, `&&` of a shell line, ignoring quoted text and redirections like 2>&1.
+function lastSegment(cmd) {
+  let q = '', sep = '', start = 0, lastSep = '';
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q) { if (c === q) q = ''; continue; }
+    if (c === '"' || c === "'") { q = c; continue; }
+    if (c === '|' || c === ';' || (c === '&' && cmd[i + 1] === '&')) {
+      sep = (c === '|' && cmd[i + 1] === '|') ? '||' : c === '&' ? '&&' : c;
+      i += sep.length - 1; start = i + 1; lastSep = sep;
+    }
+  }
+  return { sep: lastSep, seg: cmd.slice(start).trim() };
+}
+const swallows = (cmd) => { const { sep, seg } = lastSegment(cmd); return ['|', ';', '||'].includes(sep) && PASSIVE_RE.test(seg) ? seg : ''; };
 // A CHECK whose only command proves existence or syntax, never behaviour.
 const SHALLOW_RE = /^(?:(?:node|deno)\s+(?:--check|-c)\b|python3?\s+-m\s+py_compile\b|ls\b|test\s+-[efds]\b|\[\s+-[efds]\b|cat\b|echo\b|true$|wc\b|stat\b|git\s+(?:status|log|show)\b)/i;
 const isPathLike = (t) => /[\\/]/.test(t) || /\.[A-Za-z0-9]{1,8}$/.test(t);
@@ -93,7 +111,9 @@ export function lintBrief({ repo, briefText, listFiles, readFile } = {}) {
     const cmd = m[1].replace(/`/g, '').trim();
     checkCount++;
     if (/<[^>]*>/.test(cmd)) return; // a template placeholder: the lane refuses it before this matters
+    const tail = swallows(cmd);
     const why = SWALLOW_RE.test(cmd) ? 'it discards its exit code, so it always passes'
+      : tail ? `its exit code is the last command's (${tail.split(/\s+/)[0]}), so it always passes`
       : cmd.split(/\s*(?:&&|;)\s*/).filter(Boolean).every((c) => SHALLOW_RE.test(c)) ? 'it only proves a file exists or parses, not that the step works' : '';
     if (why) warnings.push({ kind: 'weak-check', file: cmd, why, line: i + 1 });
   });

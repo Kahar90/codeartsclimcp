@@ -36,6 +36,14 @@ check('existence and syntax chained are still weak', kinds(lint('1. x.\nCHECK: t
 check('a syntax check chained with a real test is fine', !kinds(lint('1. x.\nCHECK: node --check runner/state.mjs && node checks/state.check.mjs\n')).length);
 check('a real test command is fine', !kinds(lint('1. x.\nCHECK: npm test\nCHECK: node checks/state.check.mjs\n')).length);
 check('|| inside a test command is not a swallow', !kinds(lint('1. x.\nCHECK: npm test || npm run test:ci\n')).length);
+check('a pipe into tail is weak', kinds(lint('1. x.\nCHECK: npm test 2>&1 | tail -20\n')).join() === 'weak-check');
+check('a trailing echo after ; is weak', kinds(lint('1. x.\nCHECK: node checks/x.check.mjs; echo done\n')).join() === 'weak-check');
+check('|| echo is weak', kinds(lint('1. x.\nCHECK: npm test || echo failed\n')).join() === 'weak-check');
+check('a pipe into grep -v is weak', kinds(lint('1. x.\nCHECK: npm test | grep -v warning\n')).join() === 'weak-check');
+check('a pipe into grep -q is fine', !kinds(lint('1. x.\nCHECK: npm test | grep -q PASS\n')).length);
+check('&& echo after a test is fine', !kinds(lint('1. x.\nCHECK: npm test && echo ok\n')).length);
+check('a quoted ; or | is not a separator', !kinds(lint('1. x.\nCHECK: node -e "process.exit(1); console.log(1 | 2)"\n')).length);
+check('a test after ; is fine', !kinds(lint('1. x.\nCHECK: cd app; npm test\n')).length);
 check('steps with no CHECK line warn once', kinds(lint('1. Change `runner/state.mjs`. Commit.\n2. More. Commit.\n')).join() === 'no-check');
 check('a template placeholder CHECK is left to the lane', !kinds(lint('1. x.\nCHECK: <exact command>\n')).length);
 console.log(results.join('\n'));
