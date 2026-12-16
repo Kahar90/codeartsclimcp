@@ -19,13 +19,15 @@ const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${n
 const g = (repo, ...a) => spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@local', ...a], { cwd: repo, encoding: 'utf8', windowsHide: true });
 const has = (f) => `node -e "process.exit(require('fs').existsSync('${f}') ? 0 : 1)"`;
 
-async function lane(name, { brief, script, env = {} }) {
+async function lane(name, { brief, script, env = {}, prep }) {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   fs.copyFileSync(FAKE, path.join(repo, 'serve'));
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\nserve\nfake-*.json\n');
   fs.writeFileSync(path.join(repo, 'tasks/work.md'), brief);
+  fs.writeFileSync(path.join(repo, 'notes.txt'), 'original\n'); fs.writeFileSync(path.join(repo, 'staged.txt'), 'original\n');
   g(repo, 'init', '-q'); g(repo, 'add', '-A'); g(repo, 'commit', '-qm', 'fixture');
+  if (prep) prep(repo);
   const r = await run(process.execPath, [path.join(root, 'runner/ca.mjs'), 'lane', repo, 'work'], {
     cwd: repo, timeout: 120000,
     env: { ...process.env, CA_REGISTRY: path.join(tmp, 'registry'), CA_SETTINGS: settings, CA_DASH: '0', CA_NO_PLAN: '1', CA_NO_UPDATE_CHECK: '1', CODEARTS_EXE: process.execPath, NO_REVIEW: '1', STEP_REVIEW: '0', CODEARTS_CLI_AK: 'fake', CODEARTS_CLI_SK: 'fake', STALL_S: '120', THINK_S: '0', ...env },
@@ -34,13 +36,19 @@ async function lane(name, { brief, script, env = {} }) {
   let summary = ''; try { summary = fs.readFileSync(path.join(repo, 'tasks/work.lane/summary.md'), 'utf8'); } catch {}
   let prompts = []; try { prompts = fs.readFileSync(path.join(repo, 'fake-prompts.log'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l)).filter((p) => p.agent !== 'plan'); } catch {}
   const log = g(repo, 'log', '--reverse', '--format=%s%x09%b%x1e', 'HEAD').stdout.split('\x1e').map((x) => x.trim()).filter(Boolean).map((x) => { const [subject, ...b] = x.split('\t'); return { subject, body: b.join('\t') }; }).filter((c) => !/^(fixture|chore:)/.test(c.subject));
-  return { repo, code: r.status, st, summary, prompts, log, dirty: g(repo, 'status', '--porcelain').stdout.trim() };
+  const files = g(repo, 'log', '--format=', '--name-only', 'HEAD~' + log.length + '..HEAD').stdout.split(/\r?\n/).filter(Boolean);
+  return { repo, code: r.status, st, summary, prompts, log, files, dirty: g(repo, 'status', '--porcelain').stdout.replace(/\s+$/, '') };
 }
 const brief1 = (extra) => `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${has('page1.html')}\n${extra}`;
 const brief2 = `Goal: two pages.\n1. Write page1.html. Commit.\nCHECK: ${has('page1.html')}\n2. Write page2.html. Commit.\nCHECK: ${has('page2.html')}\nCOMMIT: runner\n`;
 const failing = 'node -e "process.exit(1)"';
 
-const [one, two, none, red, unknown, redWorker, handOnly] = await pool(4, [
+// The user's own edits from before the lane: notes.txt changed in the tree, staged.txt changed and staged.
+const userEdits = (repo) => { fs.writeFileSync(path.join(repo, 'notes.txt'), 'user edit\n'); fs.writeFileSync(path.join(repo, 'staged.txt'), 'user staged edit\n'); g(repo, 'add', 'staged.txt'); };
+const userEditsKept = (l) => fs.readFileSync(path.join(l.repo, 'notes.txt'), 'utf8') === 'user edit\n' && fs.readFileSync(path.join(l.repo, 'staged.txt'), 'utf8') === 'user staged edit\n'
+  && /^ M notes\.txt$/m.test(l.dirty) && /^M  staged\.txt$/m.test(l.dirty) && !l.files.some((f) => /notes|staged/.test(f));
+const refusal = "fatal: Unable to create '.git/index.lock': Permission denied";
+const [one, two, none, red, unknown, redWorker, handOnly, preDirty, preDirtyFallback] = await pool(4, [
   () => lane('one', { brief: brief1('COMMIT: runner\nHANDTEST: off\n'), script: ['write:page1.html=<p>1</p>'] }),
   () => lane('two', { brief: brief2, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'] }),
   () => lane('none', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
@@ -48,6 +56,8 @@ const [one, two, none, red, unknown, redWorker, handOnly] = await pool(4, [
   () => lane('unknown', { brief: brief1('COMMIT: runner\n'), script: ['write:page1.html=<p>1</p>+write:.git/index=garbage', 'ok'] }),
   () => lane('redworker', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\n`, script: ['commit:1', 'ok'], env: { MAX_FIXES: '2' } }),
   () => lane('handonly', { brief: brief1('HANDTEST: off\n'), script: ['commit:1'] }),
+  () => lane('predirty', { brief: brief2, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'], prep: userEdits }),
+  () => lane('predirtyfallback', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'ok'], prep: userEdits, env: { FAKE_CHAIN_REPLY: refusal } }),
 ]);
 const brief = (l) => `exit ${l.code} ${l.st?.result} ${String(l.st?.reason || '').slice(0, 120)} commits ${JSON.stringify(l.log.map((c) => c.subject))}`;
 
@@ -83,6 +93,11 @@ check('unknown git status: runner commits turn off with the git reason logged', 
 
 // HANDTEST: off without COMMIT: runner: the rule ends with the worker's own commit
 check('HANDTEST: off alone: the worker still commits and the rule says stop after the commit', handOnly.code === 0 && /Once every CHECK line passes, stop after the commit\. Do not hand-test/.test(handOnly.prompts[0]?.text || '') && !/COMMIT: runner is set/.test(handOnly.prompts[0]?.text || ''), brief(handOnly));
+
+// the user's pre-existing edits never ride along in a runner commit
+check('pre-existing dirty files: the runner commits only the lane\'s pages, step by step', preDirty.code === 0 && preDirty.st?.result === 'done' && preDirty.log.length === 2 && JSON.stringify([...preDirty.files].sort()) === '["page1.html","page2.html"]', `${brief(preDirty)} files ${JSON.stringify(preDirty.files)}`);
+check('pre-existing dirty files: after the runner commits they are still uncommitted and unchanged (one unstaged, one staged)', userEditsKept(preDirty), preDirty.dirty);
+check('refused-commit fallback: commits the lane\'s page and leaves the user\'s edits uncommitted and unchanged', preDirtyFallback.code === 0 && (preDirtyFallback.st?.interruptions || []).some((i) => i.kind === 'commit-fallback') && JSON.stringify(preDirtyFallback.files) === '["page1.html"]' && userEditsKept(preDirtyFallback), `${brief(preDirtyFallback)} files ${JSON.stringify(preDirtyFallback.files)} dirty ${JSON.stringify(preDirtyFallback.dirty)}`);
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 for (const l of results) console.log(l);

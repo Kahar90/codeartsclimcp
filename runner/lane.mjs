@@ -58,7 +58,8 @@ export async function runLane(repoArg, task, opts = {}) {
   const want = ['.codeartsdoer/', 'tasks/*.lane/', 'tasks/*.lane.log', 'tasks/*.out', 'tasks/plan.json'].filter((p) => !giText.split(/\r?\n/).includes(p));
   if (want.length) {
     fs.writeFileSync(gi, giText + (giText && !giText.endsWith('\n') ? '\n' : '') + want.join('\n') + '\n');
-    git(repo, 'add', '.gitignore'); git(repo, 'commit', '-qm', 'chore: ignore codearts state and lane files');
+    // Commit .gitignore alone: a file the user staged before the lane stays staged, out of this commit.
+    git(repo, 'add', '.gitignore'); git(repo, 'commit', '-qm', 'chore: ignore codearts state and lane files', '--', '.gitignore');
   }
   // Folder trust (prefix match in ~/.codeartsdoer/cli-data/settings.json).
   const tr = spawnSync(process.execPath, [path.join(SKILL, 'scripts', 'trust.mjs'), repo], { encoding: 'utf8', windowsHide: true });
@@ -250,13 +251,28 @@ export async function runLane(repoArg, task, opts = {}) {
     const res = gitRun(repo, ...STATUS_ARGS);
     const entries = parseStatus(res);
     if (!entries) return { paths: null, res };
-    const paths = entries.filter((e) => !runnerOwned(e)).filter((e) => {
+    const mine = entries.filter((e) => !runnerOwned(e)).filter((e) => {
       const base = PRE_DIRTY.get(e.path);
       if (!base) return true;
       if (base.xy !== e.xy) return true;
       return base.fp !== pathFingerprint(e.path);
-    }).map((e) => e.path);
-    return { paths, res };
+    });
+    // specs: every path a commit of this lane's changes must cover (a rename's source path too).
+    return { paths: mine.map((e) => e.path), specs: [...new Set(mine.flatMap((e) => (e.orig ? [e.path, e.orig] : [e.path])))], res };
+  };
+  // Stage and commit exactly `specs` (readDirty's): never `add -A` on the whole tree, so a file that was
+  // already dirty before the lane, a runner-owned file or a path the user staged stays out of the commit.
+  // The NUL-delimited pathspec file (in the ignored lane dir) holds any number of paths, and
+  // --literal-pathspecs keeps a name with * or : literal. Returns { ok } or { ok: false, why }.
+  const commitSpecs = (specs, subject, body) => {
+    const pf = path.join(dir, 'commit-paths.nul');
+    try { fs.writeFileSync(pf, specs.join('\0') + '\0'); } catch (err) { return { ok: false, why: `staging failed: cannot write the path list: ${oneLine(err.message, 160)}` }; }
+    const from = [`--pathspec-from-file=${pf}`, '--pathspec-file-nul'];
+    const stg = gitRun(repo, '--literal-pathspecs', 'add', '-A', ...from);
+    if (stg.code !== 0) return { ok: false, why: `staging failed: ${oneLine(firstError(stg) || `exit ${stg.code}`, 200)}` };
+    const cm = gitRun(repo, '--literal-pathspecs', 'commit', '-q', '-m', subject, '-m', body, ...from);
+    if (cm.code !== 0) return { ok: false, why: `commit failed: ${oneLine(firstError(cm) || String(cm.out || '').trim().split(/\r?\n/)[0] || `exit ${cm.code}`, 200)}` };
+    return { ok: true };
   };
   const T0 = now();
 
@@ -1256,16 +1272,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       if (dec.action === 'commit') {
         const step = stepProgress(S).current;
         const subject = step ? `step ${step.n}: ${oneLine(step.text, 120)}` : `step ${S.commits + 1}: the worker's uncommitted work`;
-        const stg = gitRun(repo, 'add', '-A');
-        if (stg.code !== 0) {
-          const why = `staging failed: ${oneLine(firstError(stg), 200)}`;
-          S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
-          return { ok: false, write: true, what: 'commit failed', reason: why };
-        }
-        const cm = spawnSync('git', ['commit', '-m', subject, '-m', `committed by the runner: the worker's commit was refused (${oneLine(refused, 200)})`], { cwd: repo, encoding: 'utf8', windowsHide: true });
-        if (cm.status !== 0) {
-          const first = String((cm.stderr || '') + (cm.stdout || '')).trim().split(/\r?\n/).find((l) => l.trim()) || `exit ${cm.status}`;
-          const why = `commit failed: ${oneLine(first, 200)}`;
+        const cm = commitSpecs(dr.specs, subject, `committed by the runner: the worker's commit was refused (${oneLine(refused, 200)})`);
+        if (!cm.ok) {
+          const why = cm.why;
           S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
           return { ok: false, write: true, what: 'commit failed', reason: why };
         }
@@ -1393,10 +1402,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     const after = readDirty();
     if (after.paths === null) return off(statusUnknownReason(after.res));
     if (!after.paths.length) return {};
-    const stg = gitRun(repo, 'add', '-A');
-    if (stg.code !== 0) return off(`staging failed: ${oneLine(firstError(stg), 200)}`);
-    const cm = gitRun(repo, 'commit', '-q', '-m', subject, '-m', `committed by the runner (COMMIT: runner) after ${lines.length ? `${lines.length} CHECK line${lines.length === 1 ? '' : 's'} passed` : 'the turn ended with no CHECK line for this step'}`);
-    if (cm.code !== 0) return off(`commit failed: ${oneLine(firstError(cm) || `exit ${cm.code}`, 200)}`);
+    const cm = commitSpecs(after.specs, subject, `committed by the runner (COMMIT: runner) after ${lines.length ? `${lines.length} CHECK line${lines.length === 1 ? '' : 's'} passed` : 'the turn ended with no CHECK line for this step'}`);
+    if (!cm.ok) return off(cm.why);
     const nhRes = gitRun(repo, 'rev-parse', 'HEAD'); const nh = parseHead(nhRes);
     if (!nh || nh === head) return off(nh ? 'commit did not move HEAD' : headUnknownReason(nhRes, 'HEAD'));
     const still = readDirty();
