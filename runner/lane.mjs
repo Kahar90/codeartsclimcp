@@ -305,7 +305,10 @@ export async function runLane(repoArg, task, opts = {}) {
   let finished = false;
   const cleanup = () => { if (!finished) { finished = true; server.stop(); } };
   process.on('exit', cleanup);
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { S.result = S.result || 'killed'; S.activity = `killed by ${sig}`; save(true); cleanup(); process.exit(130); });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => {
+    finishState(S, { result: 'killed', cause: 'unknown', detail: `killed by ${sig}`, reason: `killed by ${sig}`, exitCode: 130, activity: `killed by ${sig}` });
+    save(true); cleanup(); process.exit(130);
+  });
 
   // ---- event tracking ----
   const sess = {}; // sid -> { busy, sawBusy, lastAct, tools: Map, error, aborting }
@@ -1375,17 +1378,16 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     return { sid: rsid, head0, from: prev && prev.to ? prev.to : START, at: S.reviewStartedAt, baseline, reused: !!reused, prev, promise };
   };
   const asNormalFr = (fr2) => ({ sid: fr2.sid, head: fr2.head0, from: fr2.from, at: fr2.at, promise: fr2.promise, spec: false, baseline: fr2.baseline, reused: fr2.reused, prev: fr2.prev });
+  const abortReview = async (sid, s, promise) => {
+    if (sid) { try { await server.api('POST', `/session/${sid}/abort`, {}); } catch (err) { L(`! review abort failed: ${err.message}`); } }
+    if (s) { s.aborting = true; s.busy = false; s.sawBusy = true; }
+    try { await promise; } catch {}
+    if (s) s.aborting = false;
+  };
   const discardFinalReview = async (fr) => {
     if (!fr) return;
-    const s = sx(fr.sid);
-    // A speculative review's own poller has no drive() loop to notice the abort: flag it so it stops at once
-    // instead of spinning to its 60 s "missing" deadline (which would delay the fix-round message).
-    if (fr.spec) specReviewCancel = true;
-    try { await server.api('POST', `/session/${fr.sid}/abort`, {}); } catch (err) { L(`! review abort failed: ${err.message}`); }
-    s.aborting = true; s.busy = false; s.sawBusy = true;
-    try { await fr.promise; } catch {}
-    s.aborting = false;
-    if (fr.spec) specReviewCancel = false;
+    if (fr.spec && fr.rec) fr.rec.cancelled = true;
+    await abortReview(fr.sid, sx(fr.sid), fr.promise);
     if (S.reviewSession === fr.sid) S.reviewSession = null;
   };
 
@@ -1397,19 +1399,17 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // State: S.specReview = { head, at, used }. When the builder goes idle and the git clean gate passes, a
   // review whose HEAD is still the one it saw is used as the final review; otherwise it is aborted and the
   // normal review runs. An in-flight step review is cancelled when the speculative one starts (it covers it).
-  let specReview = null; // { sid, sidP, head, from, at, promise, used, handoff } for the current round, or null
+  let specReview = null; // { sid, sidP, head, from, at, promise, used, handoff, cancelled } for the current round, or null
   let specReviewStarting = false; // reserved while maybeSpecReview settles a step review before it starts
-  let specReviewCancel = false;   // set when the speculative review is discarded, so its poller stops at once
   let reviewHalt = null;          // set when the lead stopped/ended the lane while its adopted speculative review was driven
   const startSpecReview = (prev) => {
     const head = git(repo, 'rev-parse', 'HEAD');
     const at = now();
     const rb = finalReviewPrompt(prev);
-    const rec = { sid: null, sidP: null, head, from: prev && prev.to ? prev.to : START, at, used: false, promise: null, prev, baseline: null, reused: false, handoff: false };
+    const rec = { sid: null, sidP: null, head, from: prev && prev.to ? prev.to : START, at, used: false, promise: null, prev, baseline: null, reused: false, handoff: false, cancelled: false };
     S.specReview = { head, at, used: false };
     S.reviewStartedAt = at;
     save(true);
-    specReviewCancel = false;
     // Create the session up front and keep the id promise: beginFinalReview and discardSpecReview need the
     // session even before the review promise finishes, so it can never be read as a not-yet-assigned null.
     // The selection is shared with the normal final review: a healthy completed reviewer session is reused
@@ -1431,10 +1431,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         // A handoff (the final review is awaited and the normal driver takes this session over) must settle
         // the poller promptly without aborting its live model turn. Poll in short slices so the handoff is
         // seen within a fraction of a second instead of waiting out the full status interval.
-        const sleepUnless = async (ms) => { const end = now() + ms; while (now() < end) { if (rec.handoff || specReviewCancel) return; await sleep(200); } };
+        const sleepUnless = async (ms) => { const end = now() + ms; while (now() < end) { if (rec.handoff || rec.cancelled) return; await sleep(200); } };
         for (;;) {
           if (rec.handoff) return { sid: rec.sid, ok: false, reason: 'handoff', text, reused: rec.reused, sawBusy };
-          if (specReviewCancel) { try { await server.api('POST', `/session/${rec.sid}/abort`, {}); } catch {} return { sid: rec.sid, ok: false, reason: 'cancelled', text, reused: rec.reused }; }
+          if (rec.cancelled) { try { await server.api('POST', `/session/${rec.sid}/abort`, {}); } catch {} return { sid: rec.sid, ok: false, reason: 'cancelled', text, reused: rec.reused }; }
           if (now() > deadline) {
             // The polling budget is spent. If the session is alive and progressing, do NOT abort it: hand it
             // to the normal final review, which drives the SAME session with the normal watchdog and the
@@ -1502,14 +1502,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   };
   const discardSpecReview = async () => {
     const rec = specReview; if (!rec) return;
+    rec.cancelled = true;
     const sid = rec.sid || (rec.sidP ? await rec.sidP.catch(() => null) : null);
-    const s = sid ? sx(sid) : null;
-    if (sid) { try { await server.api('POST', `/session/${sid}/abort`, {}); } catch (err) { L(`! speculative review abort failed: ${err.message}`); } }
-    if (s) { s.aborting = true; s.busy = false; s.sawBusy = true; }
-    specReviewCancel = true;
-    try { await rec.promise; } catch {}
-    specReviewCancel = false;
-    if (s) s.aborting = false;
+    await abortReview(sid, sid ? sx(sid) : null, rec.promise);
     specReview = null; // release the round: a discarded review must not block maybeSpecReview in the next fix round (S.specReview stays for the contract)
   };
   // Start (or reuse) the final review for the current round. A speculative review whose HEAD is still the
@@ -1860,9 +1855,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   syncCommits();
   // A lane that reaches LANE_TIMEOUT is paused, not failed: the safeguard worked and `--resume` continues it in place.
   const end = decideEnd({ exitCode, forcedResult, reason, verdict: S.verdict, noReview: CFG.noReview });
-  S.result = end.result;
   const finalExit = end.exitCode;
-  S.reason = reason; S.exitCode = finalExit; S.end = { result: end.result, cause: end.cause, detail: reason }; S.phase = 'finished'; S.activity = S.result; S.busy = false; S.finishedAt = now();
+  finishState(S, { result: end.result, cause: end.cause, detail: reason, reason, exitCode: finalExit, activity: end.result });
   const log = git(repo, 'log', '--oneline', `${START}..HEAD`);
   const left = dirty();
   const reviewBody = review ? (() => { const ls = review.split(/\r?\n/); const i = ls.findIndex((l) => /^\s*1\.\s/.test(l)); return ls.slice(i >= 0 ? i : Math.max(0, ls.length - 16)).filter((l) => l.trim() && !/^\s*VERDICT:/i.test(l)).slice(0, 24).join('\n'); })() : '';

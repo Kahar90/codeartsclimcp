@@ -82,6 +82,38 @@ if (LS) {
   F(dir, doneS, { result: 'stopped', cause: 'supervisor-died', detail: 'late stop' });
   let st2 = null; try { st2 = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch {}
   check('finishLaneFile never rewrites a finished lane', st2 && st2.result === 'done' && st2.end.cause === 'ok' && st2.finishedAt === 123 && st2.activity === 'done', J(st2));
+
+  // ---------- terminal paths: normal, signal, stop, killed and corrupt input ----------
+  const Fn = LS.finishState || (() => null);
+  const term = (name, s, end, verify) => {
+    let out = null, threw = null;
+    try { out = Fn(s, end); } catch (e) { threw = e; }
+    check(`finishState ${name}`, !threw && verify(out), threw ? threw.message : J(out));
+  };
+  term('normal done exit', { pid: 1, phase: 'build', busy: true, activity: 'tool bash' },
+    { result: 'done', cause: 'ok', detail: '', reason: '', exitCode: 0, activity: 'done' },
+    (s) => s && s.result === 'done' && s.end && s.end.result === 'done' && s.end.cause === 'ok' && s.end.detail === '' && s.reason === '' && s.exitCode === 0 && s.phase === 'finished' && s.busy === false && s.activity === 'done' && typeof s.finishedAt === 'number' && s.finishedAt === s.updatedAt);
+  term('signal killed exit', { pid: 1, phase: 'build', busy: true },
+    { result: 'killed', cause: 'unknown', detail: 'killed by SIGTERM', reason: 'killed by SIGTERM', exitCode: 130, activity: 'killed by SIGTERM' },
+    (s) => s && s.result === 'killed' && s.end && s.end.result === 'killed' && s.end.cause === 'unknown' && s.reason === 'killed by SIGTERM' && s.exitCode === 130 && s.phase === 'finished' && s.busy === false && s.activity === 'killed by SIGTERM' && typeof s.finishedAt === 'number');
+  term('lead stop exit', { pid: 1, phase: 'build', busy: true },
+    { result: 'stopped', cause: 'lead-stop', detail: 'stopped', reason: 'stopped', exitCode: 1, activity: 'stopped' },
+    (s) => s && s.result === 'stopped' && s.end && s.end.cause === 'lead-stop' && s.reason === 'stopped' && s.exitCode === 1 && s.phase === 'finished' && s.busy === false && s.activity === 'stopped');
+  term('detail fills an empty reason', { pid: 1, phase: 'build', busy: true },
+    { result: 'failed', cause: 'runner-error', detail: 'runner error: boom', activity: 'failed' },
+    (s) => s && s.result === 'failed' && s.reason === 'runner error: boom' && s.end && s.end.detail === 'runner error: boom');
+  const finishedBefore = { pid: 1, result: 'done', exitCode: 0, phase: 'finished', finishedAt: 123, updatedAt: 100, activity: 'done', end: { result: 'done', cause: 'ok', detail: '' } };
+  const finishedJson = J(finishedBefore);
+  Fn(finishedBefore, { result: 'stopped', cause: 'lead-stop', detail: 'late stop', reason: 'stopped', exitCode: 1, activity: 'stopped' });
+  check('finishState never rewrites a finished lane', J(finishedBefore) === finishedJson, J(finishedBefore));
+  const missing = Fn(null, { result: 'done' });
+  check('finishState fails closed on a missing state', missing === null);
+  const badResult = Fn({ pid: 1, phase: 'build', busy: true }, { result: 'dancing', cause: 'ok', detail: 'x' });
+  check('finishState fails closed on an undeclared result', !!badResult && !badResult.result && badResult.phase === 'build' && badResult.finishedAt === undefined, J(badResult));
+  const badEnd = Fn({ pid: 1, phase: 'build', busy: true }, null);
+  check('finishState fails closed on a corrupt end', !!badEnd && !badEnd.result && badEnd.phase === 'build' && badEnd.finishedAt === undefined, J(badEnd));
+  check('finishLaneFile fails closed on a missing state', F(dir, null, { result: 'done' }) === false);
+  check('finishLaneFile fails closed on an undeclared result', F(dir, { result: null, phase: 'build', busy: true }, { result: 'bogus' }) === false);
 }
 
 // ---------- labels come from the cause, never from a regex on free text ----------
@@ -133,6 +165,8 @@ const lane = src('lane.mjs'), cmds = src('commands.mjs'), ctl = src('controls.mj
 check('lane.mjs imports lanestate.mjs', /from '\.\/lanestate\.mjs'/.test(lane));
 check('lane.mjs decides the end with decideEnd', /decideEnd\(/.test(lane));
 check('lane.mjs records the structured end', /S\.end\s*=/.test(lane) || /finishState\(S/.test(lane));
+check('lane.mjs closes orphan, signal and normal exits with finishState', (lane.match(/finishState\(S/g) || []).length >= 3, (lane.match(/finishState\(S/g) || []).length);
+check('lane.mjs keeps speculative review cancellation review-local', !/specReviewCancel/.test(lane));
 check('lane.mjs checks phase transitions', /canTransition\(/.test(lane));
 check('commands.mjs never writes state.json with a plain writeFileSync', !/writeFileSync\(path\.join\(l\.dir, 'state\.json'\)/.test(cmds));
 check('commands.mjs finishes DEAD lanes through finishLaneFile', (cmds.match(/finishLaneFile\(/g) || []).length >= 2);
