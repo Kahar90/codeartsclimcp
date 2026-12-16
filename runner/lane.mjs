@@ -223,10 +223,17 @@ export async function runLane(repoArg, task, opts = {}) {
   const START_UNKNOWN = START ? '' : headUnknownReason(START_RES, 'HEAD');
   // Baseline: every path already dirty before the lane, with its status and content fingerprint, so a
   // second edit to it (same status, new bytes) is still recorded as this lane's uncommitted change.
+  // Runner-owned paths (the lane's own tasks/ and .codeartsdoer state) never gate the tree. A rename or
+  // copy is runner-owned only when BOTH its new path and its source are runner-owned: a rename that moves
+  // a lane file into the work tree (or out of it) is this lane's change, not noise.
+  const runnerOwned = (e) => excludedPath(e.path) && (!e.orig || excludedPath(e.orig));
   const PRE_DIRTY = new Map();
+  let PRE_DIRTY_UNKNOWN = '';
   {
     const res = gitRun(repo, ...STATUS_ARGS);
-    for (const e of (parseStatus(res) || [])) if (!excludedPath(e.path)) PRE_DIRTY.set(e.path, { xy: e.xy, fp: pathFingerprint(e.path) });
+    const entries = parseStatus(res);
+    if (entries === null) PRE_DIRTY_UNKNOWN = statusUnknownReason(res);
+    else for (const e of entries) if (!runnerOwned(e)) PRE_DIRTY.set(e.path, { xy: e.xy, fp: pathFingerprint(e.path) });
   }
   // Read the working-tree status once: the non-lane paths that are dirty for this lane (new since the
   // baseline, or changed in status or content since it), or null when the status read is unknown.
@@ -234,7 +241,7 @@ export async function runLane(repoArg, task, opts = {}) {
     const res = gitRun(repo, ...STATUS_ARGS);
     const entries = parseStatus(res);
     if (!entries) return { paths: null, res };
-    const paths = entries.filter((e) => !excludedPath(e.path)).filter((e) => {
+    const paths = entries.filter((e) => !runnerOwned(e)).filter((e) => {
       const base = PRE_DIRTY.get(e.path);
       if (!base) return true;
       if (base.xy !== e.xy) return true;
@@ -1218,7 +1225,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         if (still.paths === null) {
           const why = statusUnknownReason(still.res);
           S.gates.push({ at: now(), gate: 'git clean', ok: false, detail: why }); L(`== gate git clean: FAIL (${why})`);
-          return { ok: false, write: true, what: 'commit failed', reason: why };
+          return { ok: false, unknown: true, what: 'git status unknown', reason: why };
         }
         if (still.paths.length) {
           const why = `commit failed: git clean still failing after the runner's commit`;
@@ -1757,6 +1764,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   server.events(onEvent, (up) => { S.sse = up; }).catch(() => {});
   try {
     if (!START) throw Object.assign(new Error(START_UNKNOWN), { caUnverified: true });
+    if (PRE_DIRTY_UNKNOWN) throw Object.assign(new Error(PRE_DIRTY_UNKNOWN), { caUnverified: true });
     // Probe before the codearts server: a repo the lane cannot write to will fail every commit, so end
     // the lane at once as failed instead of starting a server and spending model calls on a blocked disk.
     const wp = writeProbe(repo);
