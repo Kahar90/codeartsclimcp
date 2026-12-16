@@ -29,6 +29,15 @@ check('a protected folder still warns about its dependent', prot(ws).includes('c
 ws = lint("Do not touch runner/plan.mjs; only touch runner/view.mjs.\n1. Change `runner/state.mjs`. Commit.\n");
 check('a semicolon ends the protected clause', prot(ws).join() === 'runner/plan.mjs', JSON.stringify(prot(ws)));
 
+const kinds = (ws) => ws.filter((w) => w.kind === 'weak-check' || w.kind === 'no-check').map((w) => w.kind);
+check('a CHECK that swallows its exit code is weak', kinds(lint('1. Change `runner/state.mjs`.\nCHECK: npm test || true\n')).join() === 'weak-check');
+check('a syntax-only CHECK is weak', kinds(lint('1. Change `runner/state.mjs`.\nCHECK: node --check runner/state.mjs\n')).join() === 'weak-check');
+check('existence and syntax chained are still weak', kinds(lint('1. x.\nCHECK: test -f runner/state.mjs && node --check runner/state.mjs\n')).join() === 'weak-check');
+check('a syntax check chained with a real test is fine', !kinds(lint('1. x.\nCHECK: node --check runner/state.mjs && node checks/state.check.mjs\n')).length);
+check('a real test command is fine', !kinds(lint('1. x.\nCHECK: npm test\nCHECK: node checks/state.check.mjs\n')).length);
+check('|| inside a test command is not a swallow', !kinds(lint('1. x.\nCHECK: npm test || npm run test:ci\n')).length);
+check('steps with no CHECK line warn once', kinds(lint('1. Change `runner/state.mjs`. Commit.\n2. More. Commit.\n')).join() === 'no-check');
+check('a template placeholder CHECK is left to the lane', !kinds(lint('1. x.\nCHECK: <exact command>\n')).length);
 console.log(results.join('\n'));
 const bad = results.filter((x) => x.startsWith('FAIL')).length;
 console.log(bad ? `${bad} FAILED` : `all ${results.length} passed`);

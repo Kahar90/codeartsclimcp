@@ -9,6 +9,11 @@ const CHECK_RE = /^\s*(?:[-*]\s*)?CHECK:\s*(.+?)\s*$/i;
 // node/python/bash/sh followed by a relative script path (with an extension): the interesting CHECK.
 const SCRIPT_RE = /\b(?:node|python|python3|bash|sh)\b\s+(?:"([^"]+\.[A-Za-z0-9]+)"|'([^']+\.[A-Za-z0-9]+)'|((?:\.?\/)?[^\s'"]+\.[A-Za-z0-9]+))/i;
 
+// weak-check: a CHECK line that cannot go red when the step is wrong. no-check: steps but no CHECK line.
+// A CHECK that ends by discarding its exit code always passes.
+const SWALLOW_RE = /(?:\|\||;)\s*(?:true|:|exit\s+0)\s*$/;
+// A CHECK whose only command proves existence or syntax, never behaviour.
+const SHALLOW_RE = /^(?:(?:node|deno)\s+(?:--check|-c)\b|python3?\s+-m\s+py_compile\b|ls\b|test\s+-[efds]\b|\[\s+-[efds]\b|cat\b|echo\b|true$|wc\b|stat\b|git\s+(?:status|log|show)\b)/i;
 const isPathLike = (t) => /[\\/]/.test(t) || /\.[A-Za-z0-9]{1,8}$/.test(t);
 const norm = (p) => String(p).trim().replace(/^[`"']+|[`"']+$/g, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/[.,:;]+$/, ''); // a path ending a sentence keeps no period
 
@@ -79,6 +84,20 @@ export function lintBrief({ repo, briefText, listFiles, readFile } = {}) {
     if (!p || /^([\\/]|[A-Za-z]:[\\/])/.test(p) || files.has(p)) return;
     warnings.push({ kind: 'missing-check-file', file: p, line: i + 1 });
   });
+
+  // Red-first, statically: a CHECK line must be able to fail when the step is wrong.
+  let checkCount = 0;
+  lines.forEach((text, i) => {
+    const m = text.match(CHECK_RE);
+    if (!m) return;
+    const cmd = m[1].replace(/`/g, '').trim();
+    checkCount++;
+    if (/<[^>]*>/.test(cmd)) return; // a template placeholder: the lane refuses it before this matters
+    const why = SWALLOW_RE.test(cmd) ? 'it discards its exit code, so it always passes'
+      : cmd.split(/\s*(?:&&|;)\s*/).filter(Boolean).every((c) => SHALLOW_RE.test(c)) ? 'it only proves a file exists or parses, not that the step works' : '';
+    if (why) warnings.push({ kind: 'weak-check', file: cmd, why, line: i + 1 });
+  });
+  if (!checkCount && lines.some((t) => NUM_STEP_RE.test(t))) warnings.push({ kind: 'no-check', file: '', line: 0 });
 
   return warnings;
 }
