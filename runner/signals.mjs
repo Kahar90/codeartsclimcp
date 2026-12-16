@@ -183,16 +183,19 @@ function envLine(s, source) {
   return '';
 }
 
+const isContextSummary = (s) => /^(?:---\s*\n)?\s*##\s+Goal\b/i.test(s) && /(?:^|\n)\s*##\s+Instructions\b/i.test(s);
+
 function decisionLine(s) {
+  if (isContextSummary(s)) return '';
   let fenced = false; const usable = [];
   for (const raw of s.split('\n')) {
     const line = raw.trim();
     if (/^```/.test(line)) { fenced = !fenced; continue; }
     if (fenced || !line || isQuoted(line) || isRhetorical(line)) continue;
-    usable.push(line);
+    usable.push({ line, body: stripInlineCode(line) });
   }
-  for (const line of usable) if (STRONG.some((rx) => rx.test(line))) return line;
-  for (const line of usable) if (line.includes('?') && WEAK_Q.some((rx) => rx.test(line))) return line;
+  for (const { line, body } of usable) if (STRONG.some((rx) => rx.test(body))) return line;
+  for (const { line, body } of usable) if (body.includes('?') && WEAK_Q.some((rx) => rx.test(body))) return line;
   return '';
 }
 

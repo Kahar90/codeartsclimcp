@@ -72,6 +72,14 @@ check('pure ignore: quoted code in a fenced block', sig('Here is the guard:\n```
 check('pure ignore: a quoted line', sig('> Should I use SQLite?') === null);
 check('pure ignore: a rhetorical question', sig('Why should I add a database for a static page? It is flat HTML.') === null);
 check('pure ignore: plain progress text', sig('done') === null && sig('') === null && sig('step 1 committed, moving on') === null);
+check('pure ignore: question mark and weak wording only inside inline code', sig('- `checks/lanes.check.mjs`: documented in prior summary: `/?demo=1` default Control room counts which you saw earlier') === null);
+check('pure ignore: inline code line from summary with a range and identifier', sig('- 690-853: `DEMO_PLAN_ID` `/?demo=1` `which you prefer`') === null);
+check('pure ignore: STRONG phrase only inside inline code', sig('Run `Should I commit?` and `Please confirm the branch.` first.') === null);
+check('pure decision: real question mark outside inline code still fires', sig('- `note`: which database should I use for this?')?.kind === 'decision');
+check('pure decision: original line with inline code is returned', sig('Use `x`: Please confirm the target branch before I push.')?.text === 'Use `x`: Please confirm the target branch before I push.');
+check('pure ignore: context-compaction summary is not a decision', sig('---\n## Goal\nShip it.\n## Instructions\nWhich database should I use? Should I commit?') === null);
+check('pure ignore: compaction-summary line range bullet is not a decision', sig('- 9-10 `planId`, `planListsLane` (line 10 182 cols); 12-17 `registerPlan`; 19-32 `planGoal`; 34-48 `withPlanLock`; 50-53 `planStamp`; 55-113 `ensurePlan` (lines') === null);
+check('pure ignore: line range bullet with question and weak wording inside inline code', sig('- 9-10 `planId`, `planListsLane` (line 10 182 cols); 55-113 `ensurePlan` `which /?demo=1 you prefer`') === null);
 
 // ---------- decision end to end ----------
 async function scenDecision() {
