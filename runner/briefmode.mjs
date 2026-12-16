@@ -1,21 +1,28 @@
-// Opt-in brief lines that change who commits and how the builder verifies (E2 and E1 of
-// docs/e1-method.md). Both default off, so a brief without them runs exactly as before.
+// Brief lines that change who commits and how the builder verifies (E2 and E1 of docs/e1-method.md).
+// Since 0.14.0 a brief with a CHECK line runs COMMIT: runner and HANDTEST: batch unless it says otherwise; a
+// brief with no CHECK line keeps the worker committing and hand-testing on, since both modes gate on CHECK lines.
 //   COMMIT: runner   the builder never commits: at the end of each builder turn with a dirty tree, the
 //                    runner runs the CHECK lines of the current step and, when all pass, commits
 //                    "step N: <step title>" itself, then sends the next step.
-//   HANDTEST: off    the builder stops once every CHECK passes, never hand-tests, and adds any extra
-//                    case as a test file.
+//   COMMIT: worker   the builder commits each step itself (the default before 0.14.0).
 //   HANDTEST: batch  no ad hoc hand-testing while building; once every CHECK passes the builder writes
 //                    one throwaway script for the edge cases the brief's rules imply, runs it once,
-//                    fixes what fails and deletes it. Both HANDTEST modes need a CHECK line.
+//                    fixes what fails and deletes it.
+//   HANDTEST: off    the builder stops once every CHECK passes, never hand-tests, and adds any extra
+//                    case as a test file.
+//   HANDTEST: on     the builder hand-tests as it likes (the default before 0.14.0).
+// Both HANDTEST modes other than on need a CHECK line.
 import { oneLine } from './common.mjs';
 
 const CHECK_RE = /^\s*(?:[-*]\s*)?CHECK:\s*`?(.+?)`?\s*$/;
 const STEP_RE = /^\s*(\d+)\.\s+(.+)$/;
 
+// Bench route B in 4d and 4e ran the brief as written: the v2 modes now run there without extra brief lines.
 export function briefModes(brief) {
-  const commit = (String(brief).match(/^\s*COMMIT:\s*(\S+)/m) || [])[1]?.toLowerCase() || 'worker';
-  const handtest = (String(brief).match(/^\s*HANDTEST:\s*(\S+)/m) || [])[1]?.toLowerCase() || 'on';
+  const text = String(brief);
+  const hasChecks = text.split(/\r?\n/).some((l) => CHECK_RE.test(l));
+  const commit = (text.match(/^\s*COMMIT:\s*(\S+)/m) || [])[1]?.toLowerCase() || (hasChecks ? 'runner' : 'worker');
+  const handtest = (text.match(/^\s*HANDTEST:\s*(\S+)/m) || [])[1]?.toLowerCase() || (hasChecks ? 'batch' : 'on');
   return { runnerCommit: commit === 'runner', commit, handtest };
 }
 

@@ -26,12 +26,13 @@ CHECK: <exact command, e.g. npm run typecheck>
 CHECK: <another command, e.g. npm test>
 Optional: put `CHECK_PARALLEL: 8` on its own line to run independent CHECK lines side by side (1 by
 default, because checks may depend on order; capped at 8). The CHECK_PARALLEL env var overrides it.
-Optional: `COMMIT: runner` on its own line makes the runner commit each step once its CHECK lines pass
-(the builder never commits; a CHECK line belongs to the step above it, the last step runs them all).
-`HANDTEST: off` tells the builder to stop once every CHECK passes, not to hand-test, and to add any extra
-case as a test file. `HANDTEST: batch` keeps one hand-test: once every CHECK passes, the builder writes one
-throwaway script for the edge cases the rules imply (invalid input and its variants, empty input,
-boundaries, error paths), runs it once, fixes what fails and deletes it. All are off by default; see
+With a CHECK line the runner commits each step once its CHECK lines pass (`COMMIT: runner`, the default:
+the builder never commits; a CHECK line belongs to the step above it, the last step runs them all), and
+the builder hand-tests once (`HANDTEST: batch`, the default: once every CHECK passes it writes one
+throwaway script for the edge cases the rules imply, runs it once, fixes what fails and deletes it).
+Optional: `COMMIT: worker` on its own line makes the builder commit each step itself; `HANDTEST: on` lets
+it hand-test as it likes, and `HANDTEST: off` stops it once every CHECK passes, with any extra case added
+as a test file. A brief with no CHECK line runs as `COMMIT: worker` and `HANDTEST: on`. See
 docs/reference.md.
 Constraints: no em dashes anywhere. Only touch <files>. Numbers only, never print private data.
 

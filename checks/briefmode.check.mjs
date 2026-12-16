@@ -48,6 +48,10 @@ check('HANDTEST: batch, per-step commits: an early step defers the hand-test to 
 const batchNext2 = nextStepPrompt({ subject: 's1', next: stepList[1], lines: stepChecks(2), lastStep: 3, handtest: 'batch' });
 const batchNext3 = nextStepPrompt({ subject: 's2', next: stepList[2], lines: stepChecks(3), lastStep: 3, handtest: 'batch' });
 check('HANDTEST: batch, per-step commits: only the last step prompt carries the batch hand-test', !/ONE throwaway script/.test(batchNext2) && /ONE throwaway script/.test(batchNext3) && /end your turn/.test(batchNext3.split('ONE throwaway script')[1] || ''), batchNext3);
+const dflt = briefModes('1. Do it.\nCHECK: node t.mjs\n'); const optOut = briefModes('1. Do it.\nCHECK: node t.mjs\nCOMMIT: worker\nHANDTEST: on\n'); const bare = briefModes('1. Do it.\n');
+check('briefModes: a brief with a CHECK line defaults to COMMIT: runner and HANDTEST: batch', dflt.runnerCommit && dflt.commit === 'runner' && dflt.handtest === 'batch', JSON.stringify(dflt));
+check('briefModes: COMMIT: worker and HANDTEST: on opt out', !optOut.runnerCommit && optOut.commit === 'worker' && optOut.handtest === 'on', JSON.stringify(optOut));
+check('briefModes: a brief with no CHECK line keeps the worker committing and hand-testing on', !bare.runnerCommit && bare.commit === 'worker' && bare.handtest === 'on', JSON.stringify(bare));
 check('briefModes reads HANDTEST: batch', briefModes('HANDTEST: batch\n').handtest === 'batch' && briefModes('x').handtest === 'on' && briefModes('HANDTEST: OFF').handtest === 'off');
 
 for (const l of results) console.log(l);

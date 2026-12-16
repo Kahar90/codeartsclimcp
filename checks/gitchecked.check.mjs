@@ -73,7 +73,9 @@ function mkRepo(name, { script, review, prep }) {
   if (review) fs.writeFileSync(path.join(repo, 'fake-review.json'), JSON.stringify(review));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\nserve\nfake-*.json\n');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
-  fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), 'Goal: one page.\n1. Write page1.html. Commit.\nCHECK: node -e 0\n');
+  // The worker commits here (COMMIT: worker): these guards gate the worker's own commits; the runner's commits
+  // have checks/runnercommit.check.mjs.
+  fs.writeFileSync(path.join(repo, 'tasks', 'work.md'), 'Goal: one page.\n1. Write page1.html. Commit.\nCHECK: node -e 0\nCOMMIT: worker\nHANDTEST: on\n');
   g(repo, 'init', '-q'); g(repo, 'add', '-A'); g(repo, 'commit', '-qm', 'init');
   if (prep) prep(repo);
   return repo;

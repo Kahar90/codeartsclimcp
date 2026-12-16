@@ -1,6 +1,8 @@
-// Contract check for the opt-in brief lines COMMIT: runner (E2, the runner commits each step once its
-// CHECK lines pass) and HANDTEST: off (E1, the builder rule), and for the fix-round count: state.fixes and
-// the summary count the fix rounds actually sent, never the final failing gate as one more.
+// Contract check for the brief lines COMMIT: runner (E2, the runner commits each step once its CHECK lines
+// pass) and HANDTEST: off|batch (E1, the builder rule), and for the fix-round count: state.fixes and the summary
+// count the fix rounds actually sent, never the final failing gate as one more. Since 0.14.0 a brief with a CHECK
+// line and neither line runs COMMIT: runner and HANDTEST: batch; COMMIT: worker and HANDTEST: on opt out, and a
+// brief with no CHECK line keeps the worker committing and hand-testing on.
 // Temp repos and the fake CodeArts server only.
 import './lib/offline.mjs';
 import fs from 'node:fs';
@@ -51,16 +53,18 @@ const refusal = "fatal: Unable to create '.git/index.lock': Permission denied";
 // carry: step 1's own CHECK line needs step 2's page. It fails, gets one fix round, fails again, and the
 // runner commits step 1 anyway with that line carried; step 2 then passes every line.
 const briefCarry = `Goal: two pages.\n1. Write page1.html. Commit.\nCHECK: ${has('page2.html')}\n2. Write page2.html. Commit.\nCHECK: ${has('page1.html')}\nCOMMIT: runner\n`;
-const [one, two, none, red, unknown, redWorker, handOnly, preDirty, preDirtyFallback, carry] = await pool(4, [
+const [one, two, none, defaults, nochecks, red, unknown, redWorker, handOnly, preDirty, preDirtyFallback, carry] = await pool(4, [
   () => lane('one', { brief: brief1('COMMIT: runner\nHANDTEST: off\n'), script: ['write:page1.html=<p>1</p>'] }),
   () => lane('two', { brief: `${brief2}HANDTEST: batch\n`, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'] }),
-  () => lane('none', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
+  () => lane('none', { brief: brief1('COMMIT: worker\nHANDTEST: on\n'), script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
+  () => lane('defaults', { brief: brief1(''), script: ['write:page1.html=<p>1</p>'] }),
+  () => lane('nochecks', { brief: 'Goal: one page.\n1. Write page1.html. Commit.\n', script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
   () => lane('red', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\nCOMMIT: runner\n`, script: ['write:page1.html=<p>1</p>'], env: { MAX_FIXES: '2' } }),
   () => lane('unknown', { brief: brief1('COMMIT: runner\n'), script: ['write:page1.html=<p>1</p>+write:.git/index=garbage', 'ok'] }),
-  () => lane('redworker', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\n`, script: ['commit:1', 'ok'], env: { MAX_FIXES: '2' } }),
-  () => lane('handonly', { brief: brief1('HANDTEST: off\n'), script: ['commit:1'] }),
+  () => lane('redworker', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\nCOMMIT: worker\n`, script: ['commit:1', 'ok'], env: { MAX_FIXES: '2' } }),
+  () => lane('handonly', { brief: brief1('COMMIT: worker\nHANDTEST: off\n'), script: ['commit:1'] }),
   () => lane('predirty', { brief: brief2, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'], prep: userEdits }),
-  () => lane('predirtyfallback', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'ok'], prep: userEdits, env: { FAKE_CHAIN_REPLY: refusal } }),
+  () => lane('predirtyfallback', { brief: brief1('COMMIT: worker\n'), script: ['write:page1.html=<p>1</p>', 'ok'], prep: userEdits, env: { FAKE_CHAIN_REPLY: refusal } }),
   () => lane('carry', { brief: briefCarry, script: ['write:page1.html=<p>1</p>', 'ok', 'write:page2.html=<p>2</p>'], env: { MAX_FIXES: '2' } }),
 ]);
 const brief = (l) => `exit ${l.code} ${l.st?.result} ${String(l.st?.reason || '').slice(0, 120)} commits ${JSON.stringify(l.log.map((c) => c.subject))}`;
@@ -93,9 +97,14 @@ check('carry: the next step prompt says step 1 was committed with line 1 still f
 check('carry never applies to the last step: a red single-step lane still commits nothing', red.log.length === 0 && !(red.st?.carriedChecks || []).length, JSON.stringify(red.st?.carriedChecks));
 
 // no line: the worker-commit path is unchanged
-check('no COMMIT line: the worker commits, the runner does not', none.code === 0 && none.st?.result === 'done' && !none.st?.runnerCommits && none.log.length === 1 && !/committed by the runner/.test(none.log[0].body), brief(none));
-check('no COMMIT line: the dirty turn end goes through the git clean gate as before', (none.st?.gates || []).some((x) => x.gate === 'git clean' && !x.ok), JSON.stringify(none.st?.gates));
-check('no COMMIT line: the prompts carry no runner-commit or hand-test rule', !none.prompts.some((p) => /COMMIT: runner|Do not hand-test/.test(p.text)));
+check('COMMIT: worker: the worker commits, the runner does not', none.code === 0 && none.st?.result === 'done' && !none.st?.runnerCommits && none.log.length === 1 && !/committed by the runner/.test(none.log[0].body), brief(none));
+check('COMMIT: worker: the dirty turn end goes through the git clean gate as before', (none.st?.gates || []).some((x) => x.gate === 'git clean' && !x.ok), JSON.stringify(none.st?.gates));
+check('COMMIT: worker and HANDTEST: on: the prompts carry no runner-commit or hand-test rule', !none.prompts.some((p) => /COMMIT: runner|Do not hand-test/.test(p.text)));
+// No COMMIT or HANDTEST line, with a CHECK line: the v2 defaults (runner commits, one batch hand-test).
+check('no COMMIT line: the runner commits the step', defaults.code === 0 && defaults.st?.result === 'done' && defaults.log.length === 1 && /committed by the runner \(COMMIT: runner\)/.test(defaults.log[0].body) && defaults.st?.modes?.commit === 'runner', brief(defaults));
+check('no HANDTEST line: the builder gets the batch hand-test rule', defaults.st?.modes?.handTest === 'batch' && /COMMIT: runner is set/.test(defaults.prompts[0]?.text || '') && /ONE throwaway script/.test(defaults.prompts[0]?.text || ''), defaults.prompts[0]?.text.slice(-500));
+// No CHECK line: both modes gate on CHECK lines, so the worker commits and hand-tests as before.
+check('no CHECK line: the worker commits and hand-testing stays on', nochecks.code === 0 && nochecks.st?.result === 'done' && nochecks.st?.modes?.commit === 'worker' && nochecks.st?.modes?.handTest === 'on' && !nochecks.log.some((c) => /committed by the runner/.test(c.body)) && !nochecks.prompts.some((p) => /COMMIT: runner is set|Do not hand-test/.test(p.text)), `${brief(nochecks)} ${JSON.stringify(nochecks.st?.modes)}`);
 
 // a failing CHECK: no commit, bounded fix rounds, counted as sent
 const redFixPrompts = red.prompts.filter((p) => /Runner check failed/.test(p.text));
@@ -110,7 +119,7 @@ check('unknown git status: the runner does not commit', !unknown.log.some((c) =>
 check('unknown git status: runner commits turn off with the git reason logged', (unknown.st?.interruptions || []).some((i) => i.kind === 'runner-commit-off' && /git state unknown/.test(i.what)) && unknown.st?.modes?.commit === 'worker', JSON.stringify(unknown.st?.interruptions));
 
 // HANDTEST: off without COMMIT: runner: the rule ends with the worker's own commit
-check('HANDTEST: off alone: the worker still commits and the rule says stop after the commit', handOnly.code === 0 && /Once every CHECK line passes, stop after the commit\. Do not hand-test/.test(handOnly.prompts[0]?.text || '') && !/COMMIT: runner is set/.test(handOnly.prompts[0]?.text || ''), brief(handOnly));
+check('HANDTEST: off with COMMIT: worker: the worker still commits and the rule says stop after the commit', handOnly.code === 0 && /Once every CHECK line passes, stop after the commit\. Do not hand-test/.test(handOnly.prompts[0]?.text || '') && !/COMMIT: runner is set/.test(handOnly.prompts[0]?.text || ''), brief(handOnly));
 
 // the user's pre-existing edits never ride along in a runner commit
 check('pre-existing dirty files: the runner commits only the lane\'s pages, step by step', preDirty.code === 0 && preDirty.st?.result === 'done' && preDirty.log.length === 2 && JSON.stringify([...preDirty.files].sort()) === '["page1.html","page2.html"]', `${brief(preDirty)} files ${JSON.stringify(preDirty.files)}`);

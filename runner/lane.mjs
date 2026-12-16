@@ -76,7 +76,8 @@ export async function runLane(repoArg, task, opts = {}) {
   const checks = [...brief.matchAll(/^\s*(?:[-*]\s*)?CHECK:\s*`?(.+?)`?\s*$/gm)].map((m) => m[1]);
   const stepList = [...brief.matchAll(/^\s*(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: Number(m[1]), text: oneLine(m[2], 220) }));
   const stepCount = stepList.length;
-  // Opt-in brief lines (runner/briefmode.mjs): COMMIT: runner and HANDTEST: off|batch. RUNNER_COMMIT turns
+  // Brief modes (runner/briefmode.mjs): COMMIT: runner|worker and HANDTEST: batch|off|on, runner and batch by
+  // default when the brief has a CHECK line. RUNNER_COMMIT turns
   // off for the rest of the lane when a runner commit cannot be proven safe (the worker commits again).
   const MODES = briefModes(brief);
   let RUNNER_COMMIT = MODES.runnerCommit;

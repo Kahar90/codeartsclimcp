@@ -91,8 +91,10 @@ print a machine-readable line: `CA_RESULT {"lane":..,"result":..,"verdict":..,"e
 
 ## Brief lines: who commits and how the builder verifies
 
-Two opt-in lines, each on its own line anywhere in the brief. A brief without them runs as before: the
-worker commits each step and may test by hand.
+Two lines, each on its own line anywhere in the brief. Since 0.14.0 a brief with at least one `CHECK` line
+and neither line runs `COMMIT: runner` and `HANDTEST: batch`; `COMMIT: worker` and `HANDTEST: on` opt
+out. A brief with no `CHECK` line runs as `COMMIT: worker` and `HANDTEST: on`, as every brief did before
+0.14.0: the worker commits each step and may test by hand.
 
 - `COMMIT: runner`: the runner commits, the builder does not (the first prompt tells it never to run
   `git commit`, `git add`, `git stash` or `git reset`). With more than one numbered step the builder does
@@ -109,7 +111,8 @@ worker commits each step and may test by hand.
   `CHECK` line and reuses the runner's green runs on identical content. If the runner cannot prove the
   git state (status or HEAD unreadable, staging or commit fails, the tree stays dirty), it commits
   nothing, logs `runner commit off: <why>` (an interruption of kind `runner-commit-off`) and the worker
-  commits for the rest of the lane. `COMMIT: worker` is the default.
+  commits for the rest of the lane. It is the default when the brief has a `CHECK` line.
+- `COMMIT: worker`: the builder commits each step itself.
 - `HANDTEST: off`: the builder rule "once every `CHECK` line passes, stop; do not hand-test; add any extra
   case you want as a test file". It needs at least one `CHECK` line and is ignored without one. Without
   `COMMIT: runner` the rule says to stop after the worker's commit.
@@ -117,8 +120,10 @@ worker commits each step and may test by hand.
   writes ONE throwaway script that exercises the edge cases the brief's rules imply (each invalid-input or
   error rule and its variants: a value missing, repeated, conflicting or malformed, empty input,
   boundaries, error paths), runs it once, fixes what fails, deletes it and ends. Under `COMMIT: runner`
-  with several steps, only the last step's prompt carries it. Like `off`, it needs a `CHECK` line. Any
-  other `HANDTEST:` value warns and leaves hand-testing on.
+  with several steps, only the last step's prompt carries it. Like `off`, it needs a `CHECK` line. It is
+  the default when the brief has a `CHECK` line.
+- `HANDTEST: on`: the builder hand-tests as it likes. Any other `HANDTEST:` value warns and leaves
+  hand-testing on.
 
 `state.modes` records both (`{ commit, handTest, runnerCommitOff? }`) and `state.runnerCommits` lists
 each runner commit with the number of `CHECK` lines it ran.

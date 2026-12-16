@@ -40,7 +40,8 @@ const makeRepo = (name, { turns = ['ok'], refusedCommit = false, check = 'node -
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(turns));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\n');
   for (const [rel, content] of Object.entries(files)) { const p = path.join(repo, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, content); }
-  fs.writeFileSync(path.join(repo, 'tasks/work.md'), `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${check}\n`);
+  // The worker commits here (COMMIT: worker): the guards under test order the worker-commit path.
+  fs.writeFileSync(path.join(repo, 'tasks/work.md'), `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${check}\nCOMMIT: worker\nHANDTEST: on\n`);
   git(repo, 'init', '-q'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'fixture');
   return repo;
 };

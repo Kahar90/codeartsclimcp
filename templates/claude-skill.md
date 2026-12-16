@@ -43,6 +43,11 @@ contract check first and run the brief's existing CHECK lines on main before sta
 `ca_brief_check {repo, task}` on each brief and fix real warnings (it never blocks a lane); do your
 own share (docs, the next brief) while lanes run; verify once after the merge, not per step.
 
+Briefs: a brief with `CHECK` lines runs `COMMIT: runner` and `HANDTEST: batch` by default: the
+runner commits each step once its `CHECK` lines pass, and the builder hand-tests once, in one
+throwaway script, after every `CHECK` passes. Put each `CHECK` line under the step it gates.
+`COMMIT: worker` or `HANDTEST: on` opts out.
+
 Parallel lanes: give each its own clone with `ca_workspace {repo, task, from}` (CLI
 `ca workspace <repo> <task> [--from <branch>]`), which makes `../<repo>-wt-<task>` on branch
 `lane/<task>`, then start the lane in that folder. Never use `git worktree add` for a lane: a
