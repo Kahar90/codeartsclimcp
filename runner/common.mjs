@@ -42,6 +42,7 @@ export const CFG = {
   fixes: num('MAX_FIXES', 3),          // gate failures fed back to the builder
   noCommitS: num('NO_COMMIT_S', 900),  // a running builder with no new commit this long raises a blocker (0 disables)
   laneTimeout: num('LANE_TIMEOUT', 5400),
+  tokenBudget: num('TOKEN_BUDGET', 0), // tokens (the summary's total) one run may spend before it pauses like LANE_TIMEOUT; 0 = no cap
   checkTimeout: num('CHECK_TIMEOUT', 900),
   netWait: num('NET_WAIT_S', 1800),    // a network error waits up to this long for the network (no retry spent)
   stepReviewTimeout: num('STEP_REVIEW_TIMEOUT', 600), // a step review session that never settles is aborted after this long

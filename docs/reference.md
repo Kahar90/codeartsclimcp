@@ -43,7 +43,7 @@ worker overwrites it, and the orphan guard stops the lane and its own server whe
 ## Exit codes
 
 `0` done (review ready or skipped), `1` failed / stopped / killed, `2` usage or unknown lane,
-`3` keys missing or rejected (the summary names which: run `ca auth --force`), `4` needs review, `5` paused at LANE_TIMEOUT (`ca lane <repo> <task>
+`3` keys missing or rejected (the summary names which: run `ca auth --force`), `4` needs review, `5` paused at LANE_TIMEOUT or TOKEN_BUDGET (`ca lane <repo> <task>
 --resume`), `11` a lane is blocked: a worker question or no new commit for `NO_COMMIT_S`; `ca wait`
 prints one line `CA_BLOCKED {"lane":..,"kind":..,"text":..,"at":..}` per blocked lane, answer with
 `ca steer` (that clears it) or dismiss with `ca ack`, `124` wait timeout. Lanes and `ca wait` also
@@ -91,5 +91,6 @@ Env knobs: `BUILD_MODEL`, `REVIEW_MODEL`, `STALL_S`, `TOOL_STALL_S`, `THINK_S`, 
 with no new commit this long raises a blocker the lead sees at once), `FIRST_WRITE_S` (300) and `READ_STREAK` (25) (the runner steers a builder
 that stays this long or reads this many times without changing a file to make its first change; `0` disables each, a brief line
 `WRITE_FIRST: off` disables both), `NO_REVIEW=1`, `CA_DASH=0`, `CA_DASH_PORT`,
+`TOKEN_BUDGET` (0 = off; tokens one run may spend, counted like the summary's total, before it pauses with exit 5),
 `CA_REGISTRY`, `CA_CREDENTIALS`, `RATE_WAIT_S` (1800), `RATE_BACKOFF_S` (45), `NET_WAIT_S` (1800),
 `CA_MAX_LANES_PER_MODEL` (e.g. `maas/glm-5.3=2,default=4`, `off`), `CA_DASH_HOSTS` (extra dashboard hosts for a proxy).
