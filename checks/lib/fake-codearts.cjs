@@ -86,6 +86,7 @@ function playReview(sid, text) {
 //   run:ARG    runs the runner's check helper (tasks/*.lane/check.mjs ARG) like a worker's bash tool
 //              would, and appends {arg, code, out} to fake-checks.log
 //   wait:MS    waits
+//   spend:N    a step-finish billing N input tokens; spend:N/C also bills C cache-read tokens
 //   read:REL   a read tool call (running, then completed) on REL; edit:REL the same for an edit
 //   noise:K    commits noise<K>.txt as "wip: noise K" (a commit that is not a step)
 //   write:REL=TEXT  writes TEXT to REL (relative to the repo), no commit
@@ -96,6 +97,7 @@ async function playChain(sid, kind) {
     const [verb, arg = ''] = [part.split(':')[0], part.split(':').slice(1).join(':')];
     if (verb === 'commit') { fs.writeFileSync(`page${arg}.html`, `<p>thing ${arg}</p>\n`); git('add', '-A'); git('commit', '-qm', `step ${arg}: thing ${arg}`); }
     else if (verb === 'wait') await sleepMs(Number(arg));
+    else if (verb === 'spend') { const [inp, cr = 0] = arg.split('/').map(Number); emit('message.part.updated', { part: { id: `p${++n}`, sessionID: sid, messageID: `m${n}`, type: 'step-finish', tokens: { input: inp, output: 0, reasoning: 0, cache: { read: cr, write: 0 } } } }); } // a model step billing input (and cache-read) tokens
     else if (verb === 'noise') { fs.writeFileSync(`noise${arg}.txt`, `noise ${arg}\n`); git('add', '-A'); git('commit', '-qm', `wip: noise ${arg}`); }
     else if (verb === 'write') { const [rel, ...rest] = arg.split('='); fs.mkdirSync(require('node:path').dirname(rel), { recursive: true }); fs.writeFileSync(rel, rest.join('=') || 'written by the worker\n'); }
     else if (verb === 'ask')emit('question.asked', { id: `que_fake${++n}`, sessionID: sid, questions: [{ header: 'Choice', question: arg, options: [{ label: 'A' }, { label: 'B' }] }] });
