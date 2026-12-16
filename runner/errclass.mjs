@@ -10,6 +10,22 @@
 // "model" key elsewhere in the error never matches. A bare 404 is not a config error.
 const CONFIG = /ModelArts\.81009|\bmodel\b(?:(?!\.\s)[^"\n])*\bdoes not exist/i;
 
+// Per-session retry ledger: the newest model-service retry each session reported, so a bare abort is
+// attributed only to the session and turn whose retry came before it. A step reviewer's or a final
+// reviewer's 429 never turns a builder abort into rate (and the reverse). Pure.
+export function recordRetry(retries, { sid, turn, at, message } = {}) {
+  if (!retries || typeof retries !== 'object' || Array.isArray(retries) || !sid) return retries;
+  retries[sid] = { turn, at, message: typeof message === 'string' ? message : '' };
+  return retries;
+}
+
+export function retryFor(retries, sid, turn) {
+  if (!retries || typeof retries !== 'object' || Array.isArray(retries) || !sid) return null;
+  const r = retries[sid];
+  if (!r || r.turn !== turn) return null;
+  return r;
+}
+
 export function classifyError(err, { lastRetry = null, now = Date.now() } = {}) {
   const m = JSON.stringify(err || {});
   // CodeArts retries a rate limit itself and then aborts the turn: the error is a bare
