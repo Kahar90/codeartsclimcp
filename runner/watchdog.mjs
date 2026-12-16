@@ -1,14 +1,10 @@
-// Progress watchdog for long "thinking" turns: a builder that streams reasoning for many
-// minutes without a tool call or answer text is stalled in practice, even though deltas keep
-// arriving and reset the silence watchdog. Pure functions only: no imports, no I/O.
+// Progress watchdog for long "thinking" turns: pure functions, no imports or I/O.
 export function progressAge({ turnStartAt, lastToolAt, lastTextAt, now }) {
   const latest = Math.max(turnStartAt || 0, lastToolAt || 0, lastTextAt || 0);
   return Math.max(0, (now || 0) - latest);
 }
 
-// stall is true only when the session is busy, no tool is running, the watchdog is on
-// (thinkS > 0) and there has been no progress for over thinkS seconds. nudge is the resume
-// prompt for the aborted turn.
+// Stall only when busy, no tool running, thinkS > 0, and no progress for over thinkS seconds.
 export function thinkStall({ busy, toolsRunning, turnStartAt, lastToolAt, lastTextAt, now, thinkS }) {
   const ageMs = progressAge({ turnStartAt, lastToolAt, lastTextAt, now });
   const stall = !!busy && !toolsRunning && (thinkS || 0) > 0 && ageMs > thinkS * 1000;

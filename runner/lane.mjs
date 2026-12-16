@@ -19,15 +19,13 @@ import { selectToolProfile } from './toolprofile.mjs';
 import { addStepTokens, emptyTokens, tokenTotal } from './tokens.mjs';
 import { thinkStall } from './watchdog.mjs';
 
-// ---------- lane supervisor ----------
 
 export async function runLane(repoArg, task, opts = {}) {
   if (!repoArg || !task) die('usage: ca lane <repo> <task> [--detach]', 2);
   const repo = path.resolve(repoArg);
   const briefFile = path.join(repo, 'tasks', `${task}.md`);
   if (!task || !fs.existsSync(briefFile)) die(`usage: ca lane <repo> <task>   (needs ${briefFile})`, 2);
-  // A brief copied from the template must not reach the builder with a placeholder CHECK line: the
-  // runner would run the literal <...> text as a command. Refuse before anything is created.
+  // Refuse a template placeholder CHECK line before creating anything.
   const briefEarly = fs.readFileSync(briefFile, 'utf8');
   const badCheck = [...briefEarly.matchAll(/^\s*(?:[-*]\s*)?CHECK:\s*`?(.+?)`?\s*$/gm)].map((m) => m[1]).find((c) => /<[^>]*>/.test(c));
   if (badCheck) die(`tasks/${task}.md still has a template placeholder CHECK line: "${badCheck}". Replace it with a real command or delete it.`, 2);
@@ -37,10 +35,10 @@ export async function runLane(repoArg, task, opts = {}) {
   const dir = path.join(repo, 'tasks', `${task}.lane`);
   const prev = readJSON(path.join(dir, 'state.json'));
   if (prev && alive(prev.pid) && prev.pid !== process.pid && !prev.result) die(`lane ${id} is already running (pid ${prev.pid})`, 2);
-  // --resume keeps the lane folder, its base commit, tokens and history; a fresh run starts clean.
+  // --resume keeps the lane folder, base commit, tokens and history; a fresh run starts clean.
   const resumed = opts.resume ? prev : null;
   if (opts.resume && !(prev && prev.result && prev.result !== 'done')) die(`nothing to resume: lane ${id} has no paused, stopped or failed run`, 2);
-  // Request errors first (they need no CodeArts), then the install.
+  // Request errors first (no CodeArts needed), then the install.
   if (!fs.existsSync(EXE)) die(`codearts not found at ${EXE}; ca onboard --yes installs it`, 2);
   if (!resumed) fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true });
@@ -71,13 +69,10 @@ export async function runLane(repoArg, task, opts = {}) {
   const checks = [...brief.matchAll(/^\s*(?:[-*]\s*)?CHECK:\s*`?(.+?)`?\s*$/gm)].map((m) => m[1]);
   const stepList = [...brief.matchAll(/^\s*(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: Number(m[1]), text: oneLine(m[2], 220) }));
   const stepCount = stepList.length;
-  // Warn (never block) about a brief that protects a file it also changes or runs a missing CHECK file.
+  // Warn (never block) about protected-dependent or missing CHECK files.
   const briefWarnings = briefWarningsFor(repo, task) || [];
   for (const t of briefWarningLines(briefWarnings)) say(`brief warning: ${t}`);
-  // The worker's bash tool runs inside a sandbox that blocks the loopback network, so a check that
-  // starts a local server hangs or fails there. Write a helper that asks this runner (outside the
-  // sandbox) to run a CHECK line. Listing embeds the commands, so it needs no runner. Written now,
-  // after the lane dir exists and before the first prompt.
+  // Write the check helper now: worker bash is sandboxed without loopback, so it asks the runner to run CHECK lines.
   let HELPER_TEXT = '';
   {
     const helper = [
@@ -127,11 +122,9 @@ export async function runLane(repoArg, task, opts = {}) {
     HELPER_TEXT = helper;
     fs.writeFileSync(path.join(dir, 'check.mjs'), helper);
   }
-  // The build prompt, the continuation brief and every gate fix round tell the worker to run a CHECK
-  // line through that helper instead of its sandboxed shell.
+  // CHECK_HELP tells the worker to run CHECK lines through the helper instead of its sandbox.
   const CHECK_HELP = `\n\nRun a CHECK line with \`node tasks/${task}.lane/check.mjs <N>\` (1 = first line, \`all\` = every line, no argument lists them). It runs outside your sandbox, where the local network works, and prints the output and exit code. Use it instead of running a check command directly.`;
-  // The runner owns tasks/<task>.lane/check.mjs: a worker that overwrites or deletes it gets it back
-  // on the next tick, and at most once a minute a notice not to edit runner files (delivered like a steer).
+  // Runner owns check.mjs: restore it if overwritten/deleted and notice at most once a minute.
   let lastHelperNotice = 0;
   const helperGuard = () => {
     let cur = ''; try { cur = fs.readFileSync(path.join(dir, 'check.mjs'), 'utf8'); } catch {}
@@ -144,14 +137,10 @@ export async function runLane(repoArg, task, opts = {}) {
     }
     return true;
   };
-  // Orphan guard: a repo deleted out from under the lane (no .git for two ticks in a row) leaves the
-  // supervisor running against a folder that is gone, so it stops itself and its own server.
+  // Orphan guard: stop if the repo disappears (two ticks without .git).
   let repoGoneTicks = 0;
   const orphanGuard = () => {
-    // The repo is gone when its git metadata is gone. A normal repo has `.git` as a directory with a
-    // HEAD file; a linked worktree or submodule has `.git` as a file (a gitfile). Test the HEAD marker
-    // for real repos too, because a restarted codearts server can recreate `.git/info/` (but not HEAD)
-    // and otherwise make a deleted repo look present again.
+    // A real .git is a dir with HEAD (a restarted server can recreate .git/info); a linked worktree/submodule uses a gitfile.
     let gitAlive = false;
     try {
       const gitPath = path.join(repo, '.git');
@@ -171,21 +160,16 @@ export async function runLane(repoArg, task, opts = {}) {
   const FALLBACK = (brief.match(/^\s*FALLBACK_MODEL:\s*([\w.-]+\/[\w.-]+|none)/m) || [])[1] ?? CFG.thinkFallback;
   let buildModel = BUILD; // becomes FALLBACK after repeated thinking stalls
   const REVIEW = (brief.match(/^\s*REVIEW_MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.review;
-  // Step reviews are an early warning, not the gate: they may use a faster model (STEP_REVIEW_MODEL env or brief line)
-  // so they do not compete with the final review for the review model. The final review always uses REVIEW.
+  // Step reviews are an early warning and may use a faster model; the final review always uses REVIEW.
   const STEP_REVIEWER = (brief.match(/^\s*STEP_REVIEW_MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.stepReview || REVIEW;
   const stepReviewLine = (brief.match(/^\s*STEP_REVIEW:\s*([\w-]+)/m) || [])[1];
   const STEP_REVIEW = process.env.STEP_REVIEW !== '0' && !/^off$/i.test(stepReviewLine || '') && !CFG.noReview;
-  // REVIEW_FIXES: how many review-fix rounds a final "needs fixes" verdict may trigger in place. A brief
-  // line wins over the env var; the default is 1 and 0 restores the old "end the lane" behaviour.
+  // REVIEW_FIXES: review-fix rounds a final "needs fixes" verdict may trigger in place (brief line wins; default 1).
   const reviewFixesLine = (brief.match(/^\s*REVIEW_FIXES:\s*(\d+)/m) || [])[1];
   const reviewFixesEnv = process.env.REVIEW_FIXES;
   const REVIEW_FIXES = reviewFixesLine !== undefined ? Math.max(0, Number(reviewFixesLine))
     : (reviewFixesEnv !== undefined && reviewFixesEnv !== '' && Number.isFinite(Number(reviewFixesEnv)) ? Math.max(0, Number(reviewFixesEnv)) : 1);
-  // The tool profile for this lane: selected once from the brief header and the environment (an
-  // explicit CA_TOOL_PROFILE wins, so a lead can force full for a broader task). It is handed to this
-  // lane's private server only; the lane never writes process.env or user config, so the choice
-  // cannot leak to another lane or the global config. Unknown values throw here, visibly.
+  // Tool profile selected once for this lane's private server; explicit CA_TOOL_PROFILE wins; unknown values throw.
   const TOOL_PROFILE_MODE = selectToolProfile(brief, process.env.CA_TOOL_PROFILE);
   const START = (resumed && resumed.start) || git(repo, 'rev-parse', 'HEAD');
   const dirtyAll = () => git(repo, 'status', '--porcelain').split(/\r?\n/).filter((l) => l && !/^.. "?(tasks\/|\.codeartsdoer)/.test(l));
@@ -215,18 +199,15 @@ export async function runLane(repoArg, task, opts = {}) {
   const insideRepo = (f) => { const a = path.resolve(repo, String(f).replace(/[\\/]\*+$/, '')).toLowerCase(); return [repo, os.tmpdir()].some((r) => a === r.toLowerCase() || a.startsWith(r.toLowerCase() + path.sep)); };
   let lastWrite = 0;
   const save = (force) => { if (!force && now() - lastWrite < 1000) return; lastWrite = now(); S.updatedAt = now(); writeAtomic(path.join(dir, 'state.json'), JSON.stringify(S, null, 2));
-    // finished lanes also keep a copy in the registry, so merged and removed worktrees stay visible
+    // Keep a registry copy of finished lanes so removed worktrees stay visible.
     if (S.result) try { fs.mkdirSync(path.join(REG, 'final'), { recursive: true }); fs.writeFileSync(path.join(REG, 'final', `${id}.json`), JSON.stringify(S, null, 2)); } catch {} };
-  // Write the first state, then bind the lane to the repo's plan (create, append or un-archive it): the plan
-  // never appears on the dashboard before its lane shows as running. A resume of a lane the plan already
-  // lists is left alone; a failure here only warns, it never stops the lane.
+  // Bind the lane to the repo plan after first state write; plan failure only warns.
   save(true);
   if (!(opts.resume && laneAlreadyPlanned(repo, task))) {
     try { ensurePlan(repo, task, briefEarly); }
     catch (e) { process.stderr.write(`[${task}] plan warning: ${oneLine(String((e && e.message) || e), 200)}\n`); }
   }
-  // A move outside the declared machine is recorded as an anomaly, never thrown: a live lane must
-  // not die on a bookkeeping rule. Legal moves append to the phase history as before.
+  // Illegal phase moves are recorded as anomalies, never thrown.
   const phase = (p, activity) => {
     if (S.phase !== p) {
       if (!canTransition(S.phase, p)) (S.anomalies ||= []).push({ at: now(), from: S.phase, to: p });
@@ -234,16 +215,14 @@ export async function runLane(repoArg, task, opts = {}) {
     }
     S.phase = p; if (activity) S.activity = activity; save(true);
   };
-  // Clear an open blocker and restart the no-progress clock: a steer, a new commit or an ack answered the lead.
+  // Clear an open blocker and restart the no-progress clock.
   const clearBlocker = (why) => {
     if (!S.blocker) return false;
     S.blocker = null; S.blockerClearedAt = now();
     L(`blocker cleared (${why})`); save(true);
     return true;
   };
-  // A worker decision or environment failure the lead must see now: record it as the lane blocker so
-  // ca wait (exit 11), ca status --json and the dashboard surface it in seconds. A repeated sighting of
-  // the same signal does not churn the state; a steer or an ack clears it, never an unrelated commit.
+  // Record a worker decision/env failure as S.blocker so wait/status/dashboard surface it; steer or ack clears it.
   const raiseSignal = (sig) => {
     if (!sig) return false;
     if (S.blocker && S.blocker.kind === sig.kind && S.blocker.text === sig.text) return false;
@@ -257,14 +236,10 @@ export async function runLane(repoArg, task, opts = {}) {
     const out = git(repo, 'log', '--reverse', '--format=%h%x09%s', `${START}..HEAD`);
     S.commitLog = out ? out.split(/\r?\n/).map((l) => { const [hash, ...r] = l.split('\t'); return { hash, subject: oneLine(r.join(' '), 160) }; }) : [];
     S.commits = S.commitLog.length;
-    // The no-progress clock runs on real commit times. In the build phase only a commit for a NEW step
-    // (`step N:` with an N above every step seen so far) restarts it, so busywork ("wip: ...") cannot hide
-    // a stuck step; during a fix round any new commit counts. A commit that landed after the blocker clears
-    // it; an older one observed late must not.
+    // No-progress clock runs on real commit times: in build only a NEW step commit resets it; in fix any commit counts.
+    // A commit landing after a blocker clears it; an older one observed late must not.
     if (S.commits > (S.commitsSeen || 0)) {
-      // Classify every commit that landed since the last tick, not just the tip: a `step N:` commit
-      // followed by a non-step commit in the same window must still restart the clock. The highest new
-      // step number wins, so any `step N:` above every step seen so far counts as a new step.
+      // Classify every commit since last tick (highest new step wins), not just the tip.
       const fresh = S.commitLog.slice(S.commitsSeen || 0);
       S.commitsSeen = S.commits;
       let maxStep = S.stepSeen || 0;
@@ -278,15 +253,13 @@ export async function runLane(repoArg, task, opts = {}) {
       if (newStep || S.phase === 'fix') {
         const ct = git(repo, 'log', '-1', '--format=%ct', 'HEAD').trim();
         S.lastCommitAt = ct ? Number(ct) * 1000 : now();
-        // Only the no-progress alarm is answered by progress. A recorded decision or environment
-        // failure waits for the lead: an unrelated commit must not silently clear it (steer/ack clears).
+        // Only the no-progress alarm is answered by progress; decision/env blockers wait for the lead.
         if (S.blocker && S.blocker.kind === 'no-progress' && S.lastCommitAt > S.blocker.at) clearBlocker('a new commit landed');
       }
     }
   };
 
-  // The codearts server writes sign-in failures to server.log right at start. Read only its tail:
-  // enough for the classifier, never the whole (long) log.
+  // Read only server.log's tail (sign-in failures appear at start).
   const serverLogTail = () => {
     try {
       const f = path.join(dir, 'server.log'); const st = fs.statSync(f);
@@ -298,7 +271,6 @@ export async function runLane(repoArg, task, opts = {}) {
       return buf.toString('utf8');
     } catch { return ''; }
   };
-  // Called when a turn ends in an error: null (keep the old behaviour) or a plain-words key problem.
   const keyProblem = (model, error) => authProblem({ model, error, serverLog: serverLogTail() });
 
   const server = new Server(repo, path.join(dir, 'server.log'), TOOL_PROFILE_MODE);
@@ -310,7 +282,6 @@ export async function runLane(repoArg, task, opts = {}) {
     save(true); cleanup(); process.exit(130);
   });
 
-  // ---- event tracking ----
   const sess = {}; // sid -> { busy, sawBusy, lastAct, tools: Map, error, aborting }
   const sx = (sid) => (sess[sid] ||= { busy: false, sawBusy: false, lastAct: now(), tools: new Map(), error: null, aborting: false });
   const builderSessions = new Set(); // every session that ran the brief (build or fix): tokens bill as build
@@ -324,20 +295,13 @@ export async function runLane(repoArg, task, opts = {}) {
   const sent = new Set();        // texts we sent (to tell TUI-typed steering apart)
   const seenUser = new Set();    // user partIDs already logged
 
-  // The worker's last reply and last tool output: the gate reads them to tell whether its commit was
-  // refused by the sandbox (then the runner commits instead of wasting a fix round that says "commit").
+  // Last builder reply and failed tool output: the gate reads them to detect a refused commit.
   let lastWorkerReply = ''; let lastToolOutput = '';
-  // Sleep-polling wastes tokens: the model replays its whole context on every idle turn. Reject a
-  // permission for it and queue at most one steer per lane telling the worker to run the check in
-  // the foreground instead. Every sighting is recorded as an interruption.
+  // Sleep-polling wastes tokens: reject it and queue at most one steer per lane.
   let sleepPollSteered = false;
-  // The direct-check guidance is queued at most once per lane, and per tool-command failure counts feed
-  // the repeated-failure signal. Both are supervisor-local; a resume starts them clean.
+  // One direct-check notice per lane; tool failure counters are supervisor-local (fresh on resume).
   let directCheckAlerted = false;
-  // Write-first nudge (signals.mjs writeFirstNudge): the builder's read-only tool calls and the time since
-  // its last file change; a quiet stretch past FIRST_WRITE_S seconds or READ_STREAK reads gets a runner
-  // steer to make the first change. FIRST_WRITE_S=0 and READ_STREAK=0 (or a brief line WRITE_FIRST: off)
-  // turn it off.
+  // Write-first nudge settings: brief WRITE_FIRST: off or zero env limits disable it; read-only quiet stretch triggers steer.
   const writeFirstOff = /^\s*WRITE_FIRST:\s*off\b/im.test(brief);
   const FIRST_WRITE_S = writeFirstOff ? 0 : Number(process.env.FIRST_WRITE_S ?? 300);
   const READ_STREAK = writeFirstOff ? 0 : Number(process.env.READ_STREAK ?? 25);
@@ -352,7 +316,7 @@ export async function runLane(repoArg, task, opts = {}) {
     try { fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true }); fs.writeFileSync(path.join(dir, 'inbox', `${now()}-sleep.txt`), 'Do not sleep-poll: run the check in the foreground with a timeout and read its output once.'); } catch {}
     save(true);
   };
-  // Tell the worker, like a steer, to run the CHECK line through the helper instead of its sandbox.
+  // Queue a steer telling the worker to use the check helper.
   const queueHelperGuidance = () => {
     try {
       fs.mkdirSync(path.join(dir, 'inbox'), { recursive: true });
@@ -363,8 +327,7 @@ export async function runLane(repoArg, task, opts = {}) {
   const flushPart = (pid) => {
     const p = parts.get(pid); if (!p || p.logged) return; p.logged = true;
     const t = (p.text || '').trim(); if (!t) return;
-    // A finished builder reply (or, when real SSE sends no time.end, the idle sweep over every part)
-    // may ask the lead to decide or grant permission: surface it once per part.
+    // Surface a decision/permission request from a builder reply once per part.
     if (p.type === 'text' && roleOf(p.sid) === 'build') raiseSignal(classifySignal({ text: t, agentRole: 'build', source: 'assistant' }));
     if (p.type === 'reasoning') L(`  ~ think: ${oneLine(t, 300)}`); else { lastWorkerReply = t; L('  assistant:'); block('│ ', t); }
   };
@@ -402,7 +365,7 @@ export async function runLane(repoArg, task, opts = {}) {
       case 'message.part.delta': {
         const known = parts.has(pr.partID); const p = parts.get(pr.partID) || { type: 'text', text: '' }; if (pr.field === 'text') p.text = (p.text || '') + (pr.delta || '');
         parts.set(pr.partID, p); if (sid === S.activeSession && !sx(sid).tools.size) S.activity = p.type === 'reasoning' ? 'thinking' : 'writing reply';
-        // only a part already announced as text counts as progress: an unannounced delta may be reasoning
+        // Only a part already announced as text counts as progress: an unannounced delta may be reasoning.
         if (sid === S.activeSession && known && p.type === 'text') S.lastTextAt = now();
         break;
       }
@@ -424,9 +387,7 @@ export async function runLane(repoArg, task, opts = {}) {
             s.tools.set(key, { tool: part.tool, since: now(), input: toolInput(part.tool, st.input), helperWrapper: helperInCommand(st.input?.command) });
             L(`  > ${part.tool}  ${toolInput(part.tool, st.input)}`);
             { const n = sleepPoll(st.input?.command); if (n) { L(`  ! sleep-poll: ${part.tool} waits sleep ${n}`); flagSleepPoll(`${part.tool}: sleep ${n}`); queueSleepSteer(); } }
-            // The lane's CHECK lines must run through the helper (outside the sandbox). A bash command
-            // that runs one directly hangs the worker on the blocked loopback network: alert the lead
-            // once and queue the helper guidance; a command that uses the helper is left alone.
+            // A direct CHECK line hangs on the sandbox network: alert lead once and steer to the helper.
             if (roleOf(sid) === 'build') {
               const bad = directCheckInvocation(st.input?.command, { checks, helper: `tasks/${task}.lane/check.mjs` });
               if (bad && !directCheckAlerted) {
@@ -436,7 +397,7 @@ export async function runLane(repoArg, task, opts = {}) {
                 queueHelperGuidance();
               }
             }
-            // Global CodeArts permissions may allow external reads/writes; at least make them visible.
+            // Make external reads/writes visible.
             const fp = st.input?.filePath ?? st.input?.path;
             if (typeof fp === 'string' && path.isAbsolute(fp) && !insideRepo(fp)) {
               S.outside.push({ at: now(), tool: part.tool, path: fp }); L(`  ! outside the repo: ${part.tool} ${fp}`);
@@ -453,10 +414,7 @@ export async function runLane(repoArg, task, opts = {}) {
             if (st.status === 'error') L(`  ! ${part.tool} failed${took}: ${oneLine(st.error, 300)}`);
             else L(`  < ${part.tool} ok${took}${st.output ? ': ' + oneLine(st.output, 200) : ''}`);
             if (sid === S.activeSession) S.lastToolAt = now();
-            // A failed builder tool is either status 'error' or a real CodeArts 'completed' with a nonzero
-            // exit code. A passing command (exit 0) is never classified, so output that merely quotes an
-            // error inside a green run does not raise a false blocker. Surface an environment failure at
-            // once; otherwise the same command failing repeatedly with no progress is its own signal.
+            // Failed builder tool: env failure surfaces at once; else repeated failure with no progress is a signal.
             const ft = roleOf(sid) === 'build' ? toolFailureText(st) : '';
             if (ft) {
               const esig = classifySignal({ text: ft, agentRole: 'build', source: 'tool' });
@@ -486,8 +444,7 @@ export async function runLane(repoArg, task, opts = {}) {
       case 'question.asked': {
         const q = oneLine(pr.questions?.[0]?.question || JSON.stringify(pr), 300);
         L(`  ? question asked: ${q} -> rejected (headless, no questions)`);
-        // The lead watches ca wait / status / the bucket, so record the question as a blocker and tell the
-        // worker to carry on with its best option instead of waiting (the question is still rejected).
+        // Record the question as a blocker and tell the worker to pick an option instead of waiting.
         S.blocker = { kind: 'question', text: q, at: now() };
         (S.questions ||= []).push({ text: q, at: now() });
         L(`  ! blocked: asked the lead: ${q}`);
@@ -502,8 +459,7 @@ export async function runLane(repoArg, task, opts = {}) {
     save();
   };
 
-  // Permission policy: never leave a prompt hanging. Inside the repo or temp: allow once.
-  // Elsewhere, .env reads and doom loops: reject with a reason the model can act on.
+  // Permission policy: never leave a prompt hanging; allow inside repo/temp, reject elsewhere, .env and doom loops.
   const handledPerm = new Set();
   function handlePermission(p) {
     if (!p.id || handledPerm.has(p.id)) return; handledPerm.add(p.id);
@@ -522,7 +478,6 @@ export async function runLane(repoArg, task, opts = {}) {
       .catch((err) => L(`  ! permission reply failed: ${err.message}`));
   }
 
-  // ---- session helpers ----
   const newSession = async (title) => (await server.api('POST', '/session', { title })).id;
   const send = async (sid, text, model, agent) => {
     if (model) sessionModel.set(sid, model);
@@ -538,10 +493,9 @@ export async function runLane(repoArg, task, opts = {}) {
     s.tools.clear(); s.busy = false; s.aborting = false;
   };
   const stopFile = path.join(dir, 'STOP');
-  // ca ack writes this on a running blocked lane: the supervisor clears the blocker and deletes the file.
+  // ca ack writes this on a blocked lane: clear the blocker and delete the file.
   const blockerAckFile = path.join(dir, 'BLOCKER_ACK');
-  // A kick is a human decision delivered by file: {at, mode: turn|fresh|server|now, text, by}.
-  // The supervisor consumes it at the next poll (2 s) or during a backoff wait.
+  // A kick is a human decision delivered by file; consumed at next tick or during backoff.
   const kickFile = path.join(dir, 'KICK');
   const takeKick = () => {
     if (!fs.existsSync(kickFile)) return null;
@@ -554,14 +508,13 @@ export async function runLane(repoArg, task, opts = {}) {
   const pumpInbox = async (sid) => {
     lastPumpHadStepReview = false;
     let files = []; try { files = fs.readdirSync(path.join(dir, 'inbox')).filter((f) => f.endsWith('.txt')).sort(); } catch {}
-    // A step-review finding is for the builder only: leave it for the builder, never steer a review session.
+    // Step-review findings are for the builder only.
     if (!builderSessions.has(sid)) files = files.filter((f) => !/stepreview/i.test(f));
     for (const f of files) {
       const fp = path.join(dir, 'inbox', f); let text = ''; try { text = fs.readFileSync(fp, 'utf8').trim(); fs.rmSync(fp); } catch { continue; }
       if (!text) continue;
       const by = /stepreview/i.test(f) ? 'step review' : /question|sleep|helper|nudge/i.test(f) ? 'runner notice' : 'ca steer';
       if (by === 'step review') lastPumpHadStepReview = true;
-      // A lead steer queued after the blocker clears it: the person answered the worker's question.
       if (S.blocker && by === 'ca steer') {
         const at = Number((f.match(/^(\d+)/) || [])[1]) || 0;
         // A steer answers the blocker; a steered wrapper stall stays muted for that same request.
@@ -575,14 +528,11 @@ export async function runLane(repoArg, task, opts = {}) {
   };
   const inboxStepReviewFiles = () => { try { return fs.readdirSync(path.join(dir, 'inbox')).filter((f) => f.endsWith('.txt') && /stepreview/i.test(f)); } catch { return []; } };
 
-  // A step review is a short read-only pass over one step commit, run while the builder keeps working.
-  // It must never touch drive()/send()/waitTurn(): those set S.activeSession, S.busy and the builder
-  // watchdogs. This is an independent poller: POST prompt_async, then poll the session status until it
-  // has been busy and is idle again. Any error is recorded, never retried, never fails the lane.
+  // Step review: independent poller (never drive/send/waitTurn); errors are recorded, never fail the lane.
   let stepReviewRunning = null;    // the promise of the review in flight, or null
   let stepReviewCancel = false;    // set when the builder went idle and the grace ran out
   let stepReviewTo = '';           // the head the in-flight step review covers, so a cancel can mark it reviewed
-  // Commits up to here are already covered by a step review; a resumed lane continues after its last one.
+  // Commits up to here are already step-reviewed; resume continues after the last one.
   let lastReviewedHash = (S.stepReviews.length && S.stepReviews[S.stepReviews.length - 1].hash) || START;
   const reviewedAlready = (h) => spawnSync('git', ['merge-base', '--is-ancestor', h, lastReviewedHash], { cwd: repo, windowsHide: true }).status === 0;
   const stepReviewTemplate = () => {
@@ -594,8 +544,7 @@ export async function runLane(repoArg, task, opts = {}) {
     const last = [...msgs].reverse().find((m) => m.info?.role === 'assistant' && (m.parts || []).some((p) => p.type === 'text' && p.text?.trim()));
     return last ? last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n').trim() : '';
   };
-  // Read a session's messages (fail closed: null on any error, so a caller can never mistake an
-  // unreadable session for an empty, safe one). The message id is the proof of a fresh turn.
+  // Read session messages; fail closed (null on error) so unreadable is never mistaken for empty.
   const assistantMessages = async (sid) => {
     try { const msgs = await server.api('GET', `/session/${sid}/message`); return Array.isArray(msgs) ? msgs : null; }
     catch { return null; }
@@ -617,8 +566,7 @@ export async function runLane(repoArg, task, opts = {}) {
     const t0 = now(); let sid = null, text = '', verdict = 'error'; const hash = to.slice(0, 12);
     try {
       sid = await newSession(`${task} step review ${n}`); reviewSessions.add(sid);
-      // Function replacers: a commit subject is worker-authored text, and a `$&`/`$1`/`$'` in a string
-      // replacement would be read as a replacement directive and corrupt the prompt.
+      // Function replacers: commit subjects are worker-authored and $ patterns would corrupt the prompt.
       const prompt = stepReviewTemplate().replaceAll('{TASK}', () => task).replaceAll('{STEPS}', () => steps.map((k) => `step ${k}`).join(', '))
         .replaceAll('{RANGE}', () => `${from}..${to}`).replaceAll('{SUBJECTS}', () => subjects.join('\n'));
       sent.add(prompt.trim()); // the runner's own prompt: never list it as a TUI steer
@@ -645,10 +593,7 @@ export async function runLane(repoArg, task, opts = {}) {
     if (verdict === 'fix') writeStepReviewInbox(steps, hash, rec.text);
     return rec;
   };
-  // Reserve the shared model quota for foreground builders. While another alive, unfinished,
-  // non-queued builder/fix phase uses the step-review model, this OPTIONAL early review waits.
-  // Return true (and publish a bounded reason) when the caller must postpone. Fresh lane state and
-  // liveness come from the registry here, so the pure decision in reviewbudget.mjs sees reality.
+  // Postpone the optional step review while a foreground builder/fix on the same model holds quota.
   const deferStepReview = (steps) => {
     const peers = lanes().map((l) => ({ id: l.id, alive: alive(l.s && l.s.pid), s: l.s }));
     if (!shouldDeferStepReview({ model: STEP_REVIEWER, selfId: id, lanes: peers })) return false;
@@ -662,7 +607,6 @@ export async function runLane(repoArg, task, opts = {}) {
     save();
     return true;
   };
-  // Clear the deferred marker once the review runs (resume) or the final review covers the range.
   const clearStepReviewDeferred = () => { if (S.stepReviewDeferred) { S.stepReviewDeferred = null; save(true); } };
   const maybeStepReview = () => {
     if (!STEP_REVIEW || stepReviewRunning || specReview || specReviewStarting) return;
@@ -673,9 +617,7 @@ export async function runLane(repoArg, task, opts = {}) {
     const to = S.commitLog.length ? S.commitLog[S.commitLog.length - 1].hash : lastReviewedHash;
     if (!to || to === lastReviewedHash) return;
     const steps = [...new Set(stepFresh.map((c) => Number((c.subject.match(/^step\s+(\d+):/i) || [])[1])))].filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
-    // Deferred: do NOT advance lastReviewedHash and do NOT drop the pending step evidence, so once
-    // the peers stop building the next eligible review coalesces every unreviewed step. The
-    // mandatory final review still covers the entire required range regardless.
+    // Deferred: keep lastReviewedHash and pending step evidence so the next eligible review coalesces unreviewed steps.
     if (deferStepReview(steps)) return;
     clearStepReviewDeferred();
     const subjects = stepFresh.map((c) => c.subject);
@@ -684,15 +626,10 @@ export async function runLane(repoArg, task, opts = {}) {
     stepReviewRunning = runStepReview(n, steps, lastReviewedHash, to, subjects).catch(() => null).finally(() => { stepReviewRunning = null; });
   };
 
-  // The check service: the worker's helper drops a request file and waits for the result. The tick
-  // below picks up at most one request per lane and runs it in the background so polling continues.
+  // Check service: helper drops a request file; tick runs at most one per lane in background.
   const reqDir = path.join(dir, 'checkreq');
   let checkJobRunning = false;
-  // Wrapper-stall detection. The worker's bash tool that calls this lane's helper (`node
-  // tasks/<task>.lane/check.mjs ...`) is the wrapper. Normally it exits when the helper returns; a
-  // finished helper whose wrapper stays active (e.g. the command was piped through `tail`, so the
-  // pipeline never closes) leaves the lead seeing "Running" forever. Surface that one contradiction as
-  // the blocker kind 'check-wrapper' (ca wait exit 11 / status / bucket); never abort automatically.
+  // Wrapper-stall: helper finished but its wrapper bash still runs (e.g. piped to tail) leaves "Running" forever; surface as blocker.
   const WRAPPER_STALL_S = 15;             // the helper must be done this long with the wrapper still live
   const WRAPPER_STALE_MS = 5 * 60 * 1000; // only correlate a wrapper that plausibly belongs to the finished request
   const WRAPPER_KIND = 'check-wrapper';
@@ -701,9 +638,7 @@ export async function runLane(repoArg, task, opts = {}) {
   const pendingCheckReqs = () => { try { return fs.readdirSync(reqDir).filter((f) => f.endsWith('.json') && !f.endsWith('.result.json')).length; } catch { return 0; } };
   let lastHelperReqDone = null;             // { id, at, doneAt } of the most recently completed helper request
   S.wrapperMuteKey ||= '';                  // the request id whose wrapper stall the lead acked/steered: stay quiet for it
-  // A wrapper stall is a signal only when the helper is genuinely done and nothing else is running: a
-  // live (long) CHECK holds it, a pending/later request holds it, an unrelated or completed tool never
-  // matches, and an acked/steered incident (same request id) stays quiet until new activity.
+  // Wrapper stall only when helper done and nothing else runs; acked/steered request stays quiet.
   const wrapperStallSignal = (activeTools) => {
     if (checkJobRunning || pendingCheckReqs() || !lastHelperReqDone) return null;
     if (lastHelperReqDone.id && lastHelperReqDone.id === S.wrapperMuteKey) return null;
@@ -714,14 +649,13 @@ export async function runLane(repoArg, task, opts = {}) {
     return { kind: WRAPPER_KIND, key: lastHelperReqDone.id, text: `the CHECK helper finished but its wrapper ${hit.tool} is still running ${dur(waited)}: rerun the check with \`node tasks/${task}.lane/check.mjs <N>\` (no pipe or tail), or kick the turn to inspect the wrapper` };
   };
 
-  // Wait for one turn: idle, error, stall (watchdog), server death, stop or timeout.
+  // Wait for one turn: idle, error, stall, server death, stop or timeout.
   async function waitTurn(sid) {
     const s = sx(sid); let lastPoll = 0, lastCommitCheck = 0; let prevTick = now();
     for (;;) {
       await sleep(2000);
       const tickMs = now();
-      // A gap far longer than the tick is the machine sleeping, not the model stalling: the silence
-      // was the sleep. Reset every watchdog timer and reconnect SSE, so nothing aborts on wake.
+      // A gap far longer than the tick is machine sleep: reset watchdog timers and reconnect SSE.
       if (detectSleep(prevTick, tickMs, 2000)) {
         L(`  ! woke from sleep after ${dur(tickMs - prevTick)}`);
         s.lastAct = tickMs; S.lastEventAt = tickMs;
@@ -734,10 +668,9 @@ export async function runLane(repoArg, task, opts = {}) {
       if (fs.existsSync(stopFile)) { L('== stop requested'); await abort(sid); return { kind: 'stopped' }; }
       if (fs.existsSync(blockerAckFile)) {
         try { fs.rmSync(blockerAckFile, { force: true }); } catch {}
-        // Only an ack that dismissed a no-progress blocker mutes the no-progress alarm until the next
-        // commit. Dismissing a question must not hide a later silent gap, so the clock simply restarts.
+        // Acking a no-progress blocker mutes it until the next commit; other blockers just restart the clock.
         const wasNoProgress = !!(S.blocker && S.blocker.kind === 'no-progress');
-        // An acked wrapper stall stays muted for that same finished request until new helper activity.
+        // Acked wrapper stall stays muted for that same request.
         const ackWrapperKey = S.blocker && S.blocker.kind === WRAPPER_KIND ? (S.blocker.key || '') : '';
         clearBlocker('ack');
         if (wasNoProgress) S.noCommitAckAt = now();
@@ -759,8 +692,7 @@ export async function runLane(repoArg, task, opts = {}) {
       helperGuard();
       orphanGuard();
       await pumpInbox(sid);
-      // The worker's helper (inside its sandbox) asks this runner to run a CHECK line outside the
-      // sandbox. Pick up one request per tick and run it in the background so the tick never blocks.
+      // Run one worker check request per tick in the background so the tick never blocks.
       if (!checkJobRunning) {
         let reqs = []; try { reqs = fs.readdirSync(reqDir).filter((f) => f.endsWith('.json') && !f.endsWith('.result.json')); } catch {}
         reqs.sort();
@@ -777,12 +709,10 @@ export async function runLane(repoArg, task, opts = {}) {
           }
         }
       }
-      // A check the worker asked for may run for minutes: its bash tool is waiting on the helper, which
-      // is normal, so keep the tool watchdog from aborting that wait.
+      // A running check keeps the worker's bash tool waiting legitimately: keep the tool watchdog from aborting.
       if (checkJobRunning) for (const t of s.tools.values()) t.since = now();
       if (now() - lastCommitCheck > 5000) { lastCommitCheck = now(); syncCommits(); if (builderSessions.has(sid)) { maybeSpecReview().catch((err) => L(`! speculative review start failed: ${oneLine(String((err && err.message) || err), 200)}`)); maybeStepReview(); } }
-      // Write-first nudge: a builder exploring past the limits is steered to make its first change now,
-      // without waiting for the lead. A commit or a file change restarts the count.
+      // Write-first nudge: steer an exploring builder to make its first change; commit/file change resets counts.
       if (builderSessions.has(sid) && (S.phase === 'build' || S.phase === 'fix')) {
         const since = Math.max(wf.since, S.lastCommitAt || 0, S.runStartedAt || S.startedAt || T0, S.phases.at(-1)?.at || 0);
         const nudge = writeFirstNudge({ now: now(), since, reads: wf.reads, nudges: wf.nudges, firstWriteS: FIRST_WRITE_S, readStreak: READ_STREAK });
@@ -794,9 +724,7 @@ export async function runLane(repoArg, task, opts = {}) {
           wf.nudges++; wf.since = now(); wf.reads = 0; save(true);
         }
       }
-      // No-progress alarm: a running builder that lands no commit for NO_COMMIT_S seconds is stuck. Raise
-      // one blocker for the lead (ca wait / status / the bucket) instead of showing "running" forever. An
-      // ack mutes it until a new commit lands, so the lead is not nagged about a gap it already saw.
+      // No-progress alarm: a builder with no commit for NO_COMMIT_S raises one blocker; ack mutes until next commit.
       const ackMuted = S.noCommitAckAt && !(S.lastCommitAt > S.noCommitAckAt);
       if (CFG.noCommitS > 0 && !ackMuted && !S.blocker && (S.phase === 'build' || S.phase === 'fix')) {
         const base = Math.max(S.runStartedAt || S.startedAt || T0, S.lastCommitAt || 0, S.blockerClearedAt || 0, S.phases.at(-1)?.at || 0);
@@ -821,8 +749,7 @@ export async function runLane(repoArg, task, opts = {}) {
         return s.error ? { kind: 'error', error: s.error } : { kind: 'idle' };
       }
       const tools = [...s.tools.values()];
-      // A check-wrapper alert whose wrapper has since exited is resolved: drop it instead of showing a
-      // stall the lead can no longer act on. Then re-check the contradiction and raise one blocker.
+      // Clear a wrapper-stall blocker once the wrapper exited, then raise a fresh one if still contradictory.
       if (S.blocker && S.blocker.kind === WRAPPER_KIND && !tools.some((t) => t.helperWrapper || helperInCommand(t.input))) clearBlocker('the wrapper exited');
       const wstall = wrapperStallSignal(tools);
       if (wstall && (!S.blocker || S.blocker.kind === WRAPPER_KIND) && !(S.blocker && S.blocker.key === wstall.key)) raiseSignal(wstall);
@@ -843,8 +770,7 @@ export async function runLane(repoArg, task, opts = {}) {
       }
     }
   }
-  // CodeArts retries a rate limit itself and then aborts the turn: the error is a bare
-  // MessageAbortedError, the reason is in the retry events just before it.
+  // CodeArts retries rate limits itself then aborts; the reason is in retry events just before.
   const recentRate = () => !!(S.lastRetry && now() - S.lastRetry.at < 120000 && /429|rate.?limit|too many requests|quota|Queuing/i.test(S.lastRetry.message || ''));
   const classify = (err) => {
     const m = JSON.stringify(err || {});
@@ -900,13 +826,11 @@ export async function runLane(repoArg, task, opts = {}) {
       }
       const rawCls = o.kind === 'error' ? classify(o.error) : o.kind;
       const what = o.kind === 'error' ? `${o.error.name || 'error'}: ${oneLine(o.error.data?.message || o.error.message || '', 200)}` : (o.what || o.kind);
-      // The transport itself is down (DNS, connect, reset, unreachable, fetch failed): wait for the
-      // network instead of spending a retry. Auth problems are handled separately below.
+      // Transport down (DNS/connect/reset/fetch failed): wait for network instead of spending a retry.
       const netErr = o.kind === 'error' && rawCls !== 'auth' && isNetworkError(what);
       const cls = netErr ? 'transport' : rawCls;
       S.interruptions.push({ at: now(), phase: label, kind: cls, what }); save(true);
-      // A rejected key can look like a plain 503 (AK/SK) or a maas/ authorization error: the classifier
-      // reads the server log, so catch it here even when the error class is not 'auth'. End at once.
+      // A rejected key can look like 503 or maas authorization: check server log and end at once.
       if (o.kind === 'error') {
         const ap = keyProblem(model, what);
         if (ap) { L(`  ! ${ap.message}`); S.keysMessage = ap.message; return { ok: false, sid, reason: 'auth', exit: 3, what: ap.message, keys: ap.message }; }
@@ -917,7 +841,7 @@ export async function runLane(repoArg, task, opts = {}) {
         let netLoggedAt = 0;
         const onWait = ({ tries, waitedMs }) => {
           S.activity = `offline: waiting for the network (${dur(waitedMs)})`;
-          // The silence is the outage, not the model: keep ca status from reading STALLED while we wait.
+          // Silence is the outage, not the model: keep ca status from reading STALLED.
           S.lastEventAt = now(); S.turnStartAt = now(); S.lastToolAt = now(); S.lastTextAt = now();
           if (now() - netLoggedAt >= 60000) { netLoggedAt = now(); L(`  ! network down, waiting (try ${tries})`); }
           save();
@@ -936,7 +860,7 @@ export async function runLane(repoArg, task, opts = {}) {
         L(`  ! still offline after ${dur(net.waitedMs)}; ending the phase as a transport failure`);
       }
       if (cls === 'other' && o.kind === 'error' && /Abort/i.test(o.error.name || '')) { /* user aborted in TUI: resume */ }
-      // Rate limits are not failures: own budget (RATE_WAIT_S, default 1800 s), jittered backoff, no retry count.
+      // Rate limits have their own jittered backoff budget and do not use retry count.
       if (cls === 'rate' && rateWaited < CFG.rateWait) {
         rateHits++; const wait = Math.min(300, CFG.rateBackoff * 2 ** (rateHits - 1)) + Math.floor(Math.random() * Math.min(30, CFG.rateBackoff)); rateWaited += wait;
         say(`rate limited (${what}); waiting ${wait}s before resuming (${Math.round(rateWaited / 60)} of ${Math.round(CFG.rateWait / 60)} min rate budget)`);
@@ -994,12 +918,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     }
   }
 
-  // Files already dirty before the lane started are not this lane's fault: leave them out of the gate.
+  // Files already dirty before the lane are not its fault: exclude from gate.
   const dirty = () => dirtyAll().filter((l) => !PRE_DIRTY.has(l));
-  // The CHECK shell inherits the runner's PATH. A supervisor launched by a service, a daemon or the
-  // CodeArts CLI often has a minimal PATH with no node on it, so `node --check ...` exits 127
-  // "command not found". Put the node running the runner first on PATH so every CHECK line resolves
-  // `node` (and npm beside it) to a real binary.
+  // Put the running node first on CHECK PATH: service-launched supervisors often lack node.
   const checkEnv = () => {
     const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
     const dir = path.dirname(process.execPath);
@@ -1008,10 +929,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (!parts.some((p) => same(p, dir))) parts.unshift(dir);
     return { ...process.env, [key]: parts.join(path.delimiter) };
   };
-  // Run the CHECK lines in the same shell the rest of the runner trusts. On Windows a bare 'bash'
-  // can resolve to WSL's /bin/bash, which does not see the Windows node on PATH (the error reads
-  // "/bin/bash: line 1: node: command not found"); workerShell() picks Git's bash, which inherits
-  // the Windows environment and finds the node that checkEnv() put on PATH.
+  // Use workerShell(): bare bash on Windows may be WSL bash and miss Windows node on PATH.
   const checkShell = () => { const s = workerShell(); return s && fs.existsSync(s) ? s : 'bash'; };
   const runCheck = (cmd) => new Promise((res) => {
     const t0 = now(); let out = '';
@@ -1022,16 +940,14 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     ch.on('close', (code) => { clearTimeout(timer); res({ code: code ?? 1, out, ms: now() - t0 }); });
     ch.on('error', (e) => { clearTimeout(timer); res({ code: 127, out: String(e), ms: now() - t0 }); });
   });
-  // Fingerprint every tracked and nonignored untracked path by bytes. Any git, stat or read error
-  // returns null so nothing is reused (fail closed).
+  // Fingerprint every tracked/nonignored path by bytes; any git/stat/read error returns null (fail closed).
   const contentFingerprint = () => {
     const h = crypto.createHash('sha256');
-    // One NUL-delimited call for both tracked and nonignored untracked paths.
     const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: repo, encoding: 'buffer', windowsHide: true });
     if (listed.status !== 0) return null;
     const list = new Set();
     for (const f of String(listed.stdout || '').split('\0')) if (f) list.add(f);
-    // Submodules are directories in the tree but gitlinks in the index; hash the recorded commit.
+    // Submodules are gitlinks in the index: hash the recorded commit.
     let gitlinks = null;
     const gitlinkSha = (f) => {
       if (!gitlinks) {
@@ -1049,7 +965,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       const full = path.join(repo, f);
       let st;
       try { st = fs.lstatSync(full); } catch { return null; }
-      // File type and permission bits: an exec bit or a symlink swap changes the fingerprint.
+      // File type and permission bits: exec bit or symlink swap changes the fingerprint.
       h.update(String(st.mode & 0o777777)); h.update('\0');
       if (st.isSymbolicLink()) {
         let target; try { target = fs.readlinkSync(full); } catch { return null; }
@@ -1067,16 +983,15 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     }
     return h.digest('hex');
   };
-  // Run one CHECK request from the worker's helper: same shell, env and timeout as the gates. Every
-  // line run is recorded in S.workerChecks, and the result file is written atomically (tmp + rename).
+  // Run one CHECK request: same shell/env/timeout as gates; results recorded and written atomically.
   const writeCheckResult = (rid, obj) => writeAtomic(path.join(reqDir, `${rid}.result.json`), JSON.stringify(obj));
-  // Bounded in-memory cache of green check-service runs by line, command and fingerprint.
+  // Bounded cache of green check-service runs by line, command and fingerprint.
   const checkCache = [];
   const handleCheckRequest = async (req) => {
     const head = git(repo, 'rev-parse', 'HEAD');
     const clean = dirty().length === 0;
     const arg = String(req.arg || '').trim();
-    // Reuse one measurement across lines in this request; a mutation feeds the next line its new value.
+    // Reuse one fingerprint measurement across lines; a mutation feeds the next line its new value.
     let cachedFp; let fpKnown = false;
     const currentFp = () => { if (!fpKnown) { cachedFp = contentFingerprint(); fpKnown = true; } return cachedFp; };
     const keepFp = (value) => { if (typeof value === 'string' && value) { cachedFp = value; fpKnown = true; } else { cachedFp = undefined; fpKnown = false; } };
@@ -1117,17 +1032,14 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   async function gitCleanGate() {
     const d = dirty();
     if (d.length) {
-      // A dirty tree that cannot be written is a blocked disk, not a code problem: the worker can never
-      // commit it, so end the build loop at once (no fix round) with the same reason as the start probe.
+      // A dirty tree on an unwritable repo is a blocked disk: end build loop at once, no fix round.
       const wp = writeProbe(repo);
       if (!wp.ok) {
         const why = `repo not writable: ${wp.where}: ${wp.error}`;
         S.gates.push({ at: now(), gate: 'repo writable', ok: false, detail: why }); L(`== gate repo writable: FAIL (${why})`);
         return { ok: false, write: true, what: 'repo writable', reason: why };
       }
-      // The tree is dirty and the runner itself can write: if the worker's own commit was refused
-      // (its reply or tool output shows a git error), commit the work here instead of wasting a fix
-      // round on "commit"; the worker cannot fix a sandbox it is not allowed to write to.
+      // If the worker's commit was refused, commit here instead of wasting a fix round on "commit".
       const refused = commitRefused(`${lastWorkerReply}\n${lastToolOutput}`);
       const dec = commitFallbackDecision({ dirty: true, refused, writable: true });
       if (dec.action === 'fail') {
@@ -1164,25 +1076,20 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     }
     return { ok: true };
   }
-  // The final review starts right after the git clean gate and runs while these CHECK lines run.
+  // Final review starts after the git clean gate and runs while checks run.
   async function runChecks() {
-    // Latest recorded worker run of each exact line and command; only green runs with a fingerprint
-    // are reusable, so a missing, failed or mutated line falls through to a real run.
+    // Latest worker run of each exact line/command; only green runs with a fingerprint are reusable.
     const latest = checks.map((c, i) => { let e = null; for (const x of S.workerChecks) if (x.n === i + 1 && x.cmd === c) e = x; return e; });
     const reusable = latest.map((e) => (e && e.code === 0 && typeof e.fp === 'string' && e.fp ? e : null));
-    // Bounded opt-in parallelism: one at a time by default (checks may depend on order), more with a
-    // `CHECK_PARALLEL: N` brief line or the CHECK_PARALLEL env var (the env wins, so a lead can force
-    // it). Capped at 8 so a typo cannot spawn a check storm; results come back in CHECK order either way.
+    // Check parallelism: default 1; CHECK_PARALLEL env wins over brief line; capped at 8, results in order.
     const briefParallel = Number((brief.match(/^\s*CHECK_PARALLEL:\s*(\d+)/m) || [])[1]) || 0;
-    // The env var wins even when it is 0: a lead must be able to force the safe sequential path over a
-    // brief `CHECK_PARALLEL` value. Only an unset or non-numeric env falls back to the brief line.
+    // Env value wins even when 0; only unset/non-numeric env falls back to brief.
     const envRaw = process.env.CHECK_PARALLEL;
     const envParallel = envRaw !== undefined && envRaw !== '' && Number.isFinite(Number(envRaw)) ? Number(envRaw) : null;
     const want = envParallel !== null ? envParallel : (briefParallel || 1);
     const width = Math.max(1, Math.min(want, 8, checks.length || 1));
     if (width > 1) L(`== gate checks: ${checks.length} lines, up to ${width} in parallel`);
-    // Sequential reuse shares one fingerprint across consecutive hits and invalidates before any real
-    // check. Parallel reuse is all-or-nothing with no check running, so no mutation can race a hit.
+    // Sequential reuse shares one fingerprint and invalidates before real checks; parallel reuse is all-or-nothing.
     const parallelReuse = width > 1 && allReusable(reusable.map((e) => (e ? e.fp : null)), contentFingerprint);
     const seqReuse = width <= 1 ? fingerprintReuse(contentFingerprint) : null;
     const results = await runOrdered(checks, async (c, i) => {
@@ -1195,19 +1102,14 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       phase('gate', `running check: ${oneLine(c, 80)}`); L(`== gate check: ${c}`);
       let r = await runCheck(c);
       let kind = classifyCheck({ code: r.code, out: r.out });
-      // An infra failure is the machine, not the work: rerun that one check once, 3 s later, before
-      // deciding. A check that cannot run (missing tool, sandbox, timeout) never starts a fix round.
+      // Infra failure reruns once after 3 s; a check that cannot run never starts a fix round.
       if (kind === 'infra') {
         L(`== gate check could not run (exit ${r.code}); retrying once in 3 s`); await sleep(3000);
         r = await runCheck(c); kind = classifyCheck({ code: r.code, out: r.out });
       }
       return { cmd: c, code: r.code, out: r.out, ms: r.ms, kind, reused: false };
     }, { concurrency: width, stopOn: (r) => !r.value || r.value.kind !== 'pass' });
-    // Report in CHECK order so the gates, the log and the fix message name the earliest failing line
-    // whether the lines ran one by one or side by side. In parallel every line already ran, so every
-    // result is recorded: the loop does not stop early, and the fix message returned afterwards names
-    // the earliest failing line. A stopped sequential run leaves the unstarted lines undefined and skips
-    // them, so it still records exactly the lines that ran (reused or executed).
+    // Report in CHECK order; a stopped sequential run skips unstarted lines, recording only lines that ran.
     const bad = [];
     for (const res of results) {
       if (!res) continue;
@@ -1226,22 +1128,17 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (bad.length) return { ok: false, ...bad[0] };
     return { ok: true };
   }
-  // The final review runs while the CHECK lines run. It may use drive() because no builder turn runs
-  // during the gates. A stale review (a CHECK failed) is aborted and discarded; the next passing gate
-  // starts a fresh one.
+  // Final review may use drive() during gates; a stale one is aborted and discarded.
   const stepReviewAppendix = () => {
     if (!S.stepReviews.length) return '';
     const lines = S.stepReviews.map((x) => {
-      // The first finding line: the verdict line is not a finding, so skip it (a review that found
-      // nothing replies with the verdict line alone, which would otherwise read as a finding here).
+      // First finding line: skip the verdict line (a no-findings review has only that).
       const first = (x.text || '').split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^STEP VERDICT:/i.test(l)) || '(no findings)';
       return `step ${(x.steps || []).join(', ')}: ${x.verdict}: ${oneLine(first, 120)}`;
     });
     return `\n\nStep reviews already done:\n${lines.join('\n')}`;
   };
-  // A reused review session already holds an earlier turn's reply. Only a NEW assistant message id
-  // proves this turn produced a fresh verdict; a brand-new session has no prior message to confuse.
-  // A missing id on a reused session (or the same id as before) is never accepted: fail closed.
+  // A reused review session holds earlier replies: only a NEW assistant message id proves a fresh verdict.
   const freshReviewReply = async (sid, baseline) => {
     const msgs = await assistantMessages(sid);
     if (msgs === null) return { ok: false, reason: 'read-failed', text: '' };
@@ -1254,9 +1151,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     }
     return { ok: true, text, msgId: id || null };
   };
-  // Pick the last healthy completed final-review session to reuse for a focused fix round. Reuse only
-  // when the recorded round used the same reviewer model, its assistant id is still the session's last
-  // assistant message (no intervening turn) and the session exists and is idle. Any doubt -> fresh.
+  // Reuse a healthy completed review session for a fix round only when model matches, reply id matches, session idle; else fresh.
   const reusableReviewSession = async (prev) => {
     if (!prev) return null;
     if (prev.model !== REVIEW) return null;                    // model changed -> fresh
@@ -1279,9 +1174,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     let body = text || `(no review text: ${rres.reason || 'empty'})`;
     const vm = rres.ok && text.match(/VERDICT:\s*(ready|needs fixes)/i);
     S.verdict = vm ? vm[1].toLowerCase() : `missing${rres.ok ? '' : ' (' + rres.reason + ')'}`;
-    // Acceptance revalidation: the reviewer is read-only. If HEAD moved or the work tree is dirty after
-    // its turn, the verdict describes content that no longer exists, so it can never be accepted: end
-    // needs review with an actionable reason and never auto-commit these changes.
+    // Acceptance revalidation: if HEAD moved or tree is dirty after review, verdict is stale and never accepted.
     const warn = [];
     if (git(repo, 'rev-parse', 'HEAD') !== head0) warn.push('the reviewer moved HEAD');
     if (dirty().length) warn.push('the reviewer left uncommitted changes in the work tree');
@@ -1291,7 +1184,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       reviewInvalidated = `the reviewer changed the reviewed content (${warn.join('; ')}); re-run the lane on the current commit`;
       body += `\n\nRunner acceptance revalidation failed: ${warn.join('; ')}. The reviewer must be read-only and the reviewed commit unchanged, so this verdict does not apply. The changes are left for a human to inspect (never auto-committed); re-run the lane on the current commit.`;
     }
-    // review.md holds the latest review; the earlier rounds are kept below it under a heading.
+    // review.md keeps latest review; earlier rounds go below it.
     const earlier = S.reviewRounds.map((x) => x.text).filter(Boolean);
     fs.writeFileSync(path.join(dir, 'review.md'), earlier.length ? `${body}\n\n## Earlier review\n\n${earlier.join('\n\n---\n\n')}` : body);
     const t = Number.isFinite(at) ? at : now();
@@ -1300,23 +1193,17 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     save(true);
     review = text; finalReviewed = true;
   };
-  // The runner collects the review context once so the reviewer does not spend tool round trips
-  // rediscovering it: the brief, the commits, the diff stat and, while the change is small, the diff
-  // itself. Every git read is bounded and fail-closed: a command that fails, overflows its buffer or a
-  // change too large to inline becomes an explicit "read it yourself" pointer, never a silent empty
-  // result that could read as "no changes". This is a starting point: the reviewer still reads the full
-  // spec and whatever source it needs.
+  // Collect review context once (brief, commits, diff stat, small diff); every git read is bounded
+  // and fail-closed, turning failure/overflow/large change into a pointer, never a silent empty result.
   const reviewContext = (from) => {
     const MAX_BRIEF = 8000, MAX_LOG = 6000, MAX_STAT = 6000, MAX_DIFF = 16000;
-    // Bounded git read: a non-zero exit or an output over maxBuffer returns ok:false so the caller can
-    // fall back to a pointer instead of presenting an empty stdout as a successful, empty result.
+    // Bounded git read: non-zero exit or overflow returns ok:false so callers fall back to a pointer.
     const capture = (args, maxBuffer) => {
       const r = spawnSync('git', args, { cwd: repo, encoding: 'buffer', maxBuffer, windowsHide: true });
       if (r.error || r.status !== 0) return { ok: false, text: '' };
       return { ok: true, text: String(r.stdout || '') };
     };
-    // A truncated brief must say so and send the reviewer to the full spec: a partially pasted spec
-    // could hide requirements, so it is never presented as the whole thing.
+    // A truncated brief says so and sends the reviewer to the full spec (never presented as whole).
     const briefText = brief.length > MAX_BRIEF
       ? brief.slice(0, MAX_BRIEF) + `\n[truncated at ${MAX_BRIEF} chars: this is only the start of the spec. Open tasks/${task}.md and judge every requirement against the full file.]`
       : brief;
@@ -1329,27 +1216,20 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     const parts = [`Task brief (tasks/${task}.md):\n\`\`\`\n${briefText}\n\`\`\``];
     parts.push(box(`Commits (${from}..HEAD)`, capture(['log', '--oneline', `${from}..HEAD`], MAX_LOG + 4096), MAX_LOG, '(none)', `git log --oneline ${from}..HEAD`));
     parts.push(box(`Diff stat (${from}..HEAD)`, capture(['diff', '--stat', from, 'HEAD'], MAX_STAT + 4096), MAX_STAT, '(no changes)', `git diff --stat ${from} HEAD`));
-    // The raw diff inlines only while it fits the buffer and is small enough; a failure, an overflow or
-    // a huge change all become the same explicit pointer, so a large change is never a silent empty diff.
+    // Diff inlines only while small; failure/overflow/huge change become an explicit pointer.
     const diffC = capture(['diff', from, 'HEAD'], MAX_DIFF + 1);
     if (diffC.ok && !diffC.text.trim()) parts.push(`Diff (${from}..HEAD): no changes.`);
     else if (diffC.ok && diffC.text.length <= MAX_DIFF) parts.push(`Diff (${from}..HEAD):\n\`\`\`\n${diffC.text.trim()}\n\`\`\``);
     else parts.push(`Diff (${from}..HEAD): not inlined here (unavailable or too large to paste). Read the full change with \`git diff ${from} HEAD\` and open the changed source.`);
     return `\n\nPrepared context from the runner (a starting point; still open the source you need and judge every requirement yourself):\n\n${parts.join('\n\n')}`;
   };
-  // One builder for the final review prompt, so the normal and the speculative review send the exact
-  // same text: the template (or tasks/<task>.review.md), the step-review appendix, the prepared
-  // context and, for a fix round, the previous findings block that names the fix range.
+  // One builder for final review prompt so normal and speculative reviews send the same text.
   const finalReviewPrompt = (prev) => {
     const rf = path.join(repo, 'tasks', `${task}.review.md`);
     const custom = fs.existsSync(rf);
-    // A fix round gets its own dedicated fix-only prompt (every prior finding, the full fix range, a
-    // regression assessment, the read-only rule and the same VERDICT line) instead of the full-review
-    // template plus a replay of the whole review context, which only competes with the fix instructions.
-    // A custom tasks/<task>.review.md is still honored: its instructions are kept alongside the fix prompt.
+    // Fix round gets its dedicated fix-only prompt; custom review.md instructions are kept alongside.
     if (prev && prev.to && prev.verdict === 'needs fixes') {
-      // Function replacers: prior-review findings are untrusted text, and a `$&`/`$1`/`$'` in a string
-      // replacement would be read as a replacement directive and corrupt or inject into the fix prompt.
+      // Function replacers: prior-review findings are untrusted and $ patterns would corrupt/inject the prompt.
       let rb = fs.readFileSync(path.join(SKILL, 'templates', 'review-fix.md'), 'utf8')
         .replaceAll('{TASK}', () => task).replaceAll('{START}', () => START).replaceAll('{FROM}', () => prev.to).replaceAll('{FINDINGS}', () => prev.text || '(no findings recorded)');
       if (custom) rb += `\n\nAdditional review instructions (tasks/${task}.review.md):\n${fs.readFileSync(rf, 'utf8')}`;
@@ -1364,8 +1244,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   const startFinalReview = async (prev, forceFresh) => {
     const head0 = git(repo, 'rev-parse', 'HEAD');
     const rb = finalReviewPrompt(prev);
-    // A focused fix round reuses the previous healthy reviewer session (its context is already warm),
-    // unless it is missing, busy, errored, changed model or has an intervening turn: then a fresh one.
+    // Reuse the previous healthy reviewer session for a fix round; otherwise fresh.
     const reused = forceFresh ? null : await reusableReviewSession(prev);
     let rsid, baseline = null;
     if (reused) { rsid = reused; baseline = prev.msgId; }
@@ -1391,14 +1270,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (S.reviewSession === fr.sid) S.reviewSession = null;
   };
 
-  // ---- speculative final review ----
-  // The builder spends 30 s to 2.6 min after its last step commit (final checks, wrap-up reply) before the
-  // gates, and only then did the final review start. As soon as every numbered step has a "step N:" commit
-  // and the work tree is clean, the final review starts in its own session while the builder wraps up. It is
-  // an independent poller like runStepReview: never drive()/send()/waitTurn(), which belong to the builder.
-  // State: S.specReview = { head, at, used }. When the builder goes idle and the git clean gate passes, a
-  // review whose HEAD is still the one it saw is used as the final review; otherwise it is aborted and the
-  // normal review runs. An in-flight step review is cancelled when the speculative one starts (it covers it).
+  // Speculative final review: once all steps have commits and the tree is clean, start the final review
+  // while the builder wraps up; an independent poller. Adopted only if HEAD is unchanged at the gate.
   let specReview = null; // { sid, sidP, head, from, at, promise, used, handoff, cancelled } for the current round, or null
   let specReviewStarting = false; // reserved while maybeSpecReview settles a step review before it starts
   let reviewHalt = null;          // set when the lead stopped/ended the lane while its adopted speculative review was driven
@@ -1410,10 +1283,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     S.specReview = { head, at, used: false };
     S.reviewStartedAt = at;
     save(true);
-    // Create the session up front and keep the id promise: beginFinalReview and discardSpecReview need the
-    // session even before the review promise finishes, so it can never be read as a not-yet-assigned null.
-    // The selection is shared with the normal final review: a healthy completed reviewer session is reused
-    // for a focused fix round, otherwise a fresh session is created.
+    // Create session up front and keep its promise; begin/discard need it before the review finishes.
     rec.sidP = (async () => {
       const reuse = await reusableReviewSession(prev);
       if (reuse) { rec.reused = true; rec.baseline = prev.msgId; return reuse; }
@@ -1428,18 +1298,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         await server.api('POST', `/session/${rec.sid}/prompt_async`, { model: splitModel(REVIEW), agent: 'plan', parts: [{ type: 'text', text: rb }] });
         L(`== speculative review (${REVIEW}, plan agent) session ${rec.sid}${rec.reused ? ' (reused healthy reviewer context)' : ''} on ${head.slice(0, 8)}: starts while the builder wraps up`);
         const deadline = at + CFG.stepReviewTimeout * 1000; let sawBusy = false, text = '';
-        // A handoff (the final review is awaited and the normal driver takes this session over) must settle
-        // the poller promptly without aborting its live model turn. Poll in short slices so the handoff is
-        // seen within a fraction of a second instead of waiting out the full status interval.
+        // Poll in short slices so a handoff is seen promptly without aborting the live turn.
         const sleepUnless = async (ms) => { const end = now() + ms; while (now() < end) { if (rec.handoff || rec.cancelled) return; await sleep(200); } };
         for (;;) {
           if (rec.handoff) return { sid: rec.sid, ok: false, reason: 'handoff', text, reused: rec.reused, sawBusy };
           if (rec.cancelled) { try { await server.api('POST', `/session/${rec.sid}/abort`, {}); } catch {} return { sid: rec.sid, ok: false, reason: 'cancelled', text, reused: rec.reused }; }
           if (now() > deadline) {
-            // The polling budget is spent. If the session is alive and progressing, do NOT abort it: hand it
-            // to the normal final review, which drives the SAME session with the normal watchdog and the
-            // overall lane deadline, instead of discarding it and replaying the whole review. Only a session
-            // that never went busy is treated as missing and aborted here.
+            // On polling timeout, a session that went busy is handed off; only a never-busy session is aborted as missing.
             if (sawBusy) return { sid: rec.sid, ok: false, reason: 'busy-timeout', text, reused: rec.reused, sawBusy: true };
             try { await server.api('POST', `/session/${rec.sid}/abort`, {}); } catch {}
             return { sid: rec.sid, ok: false, reason: 'timeout', text, reused: rec.reused };
@@ -1448,14 +1313,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           if (rec.handoff) return { sid: rec.sid, ok: false, reason: 'handoff', text, reused: rec.reused, sawBusy };
           let st; try { st = (await server.api('GET', '/session/status', null, 10000))[rec.sid]?.type; } catch { st = undefined; }
           if (st === 'busy' || st === 'retry') { sawBusy = true; continue; }
-          // Read only through the freshness proof: a reused session's cached reply (same id as before)
-          // must never be accepted as this turn's verdict.
+          // Only accept a fresh verdict (new message id on a reused session).
           const fresh = await freshReviewReply(rec.sid, rec.baseline);
           text = fresh.text;
-          // A NEW message id alone is not enough. Mirror drive()/waitTurn, which returns kind 'error'
-          // when the session error is set: a turn that errors mid-reply can leave a partial assistant
-          // message whose fresh id would otherwise be accepted as this turn's verdict. Fail here so the
-          // normal final review takes over with its retry and auth detection instead.
+          // A fresh id on an errored turn may be partial: fail so normal review takes over with retry/auth.
           if (sx(rec.sid).error) return { sid: rec.sid, ok: false, reason: 'error', text: fresh.text, reused: rec.reused };
           if (sawBusy || fresh.ok) {
             return fresh.ok
@@ -1474,18 +1335,14 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     const pg = stepProgress(S);
     if (!pg.total || pg.done !== pg.total) return;
     if (dirty().length) return;
-    // Nothing new to review: in a review fix round the tree is clean at the HEAD the last review already saw
-    // until the fix is committed. Speculating there only spends review tokens on a review that gets discarded.
+    // Nothing new to review in a fix round at the HEAD the last review saw: do not speculate.
     const lastRound = S.reviewRounds[S.reviewRounds.length - 1];
     if (lastRound && lastRound.to && git(repo, 'rev-parse', 'HEAD').startsWith(String(lastRound.to).slice(0, 7))) return;
-    // Reserve the round before any await: a tick that runs during the grace below must not start a second
-    // review alongside this one (startSpecReview sets specReview at once, but the guard also covers the gap).
+    // Reserve the round before any await so a tick cannot start a second review.
     specReviewStarting = true;
     try {
       startSpecReview(S.reviewRounds[S.reviewRounds.length - 1]);
-      // The speculative review reads the whole range, so cancel a step review still in flight, after the same
-      // short grace the idle path allows (a nearly done finding can still reach the builder). Once cancelled,
-      // mark the commits that review covered as reviewed so maybeStepReview does not relaunch it next tick.
+      // Speculative review covers the range: cancel in-flight step review after grace and mark its commits reviewed.
       if (stepReviewRunning) {
         const sr = stepReviewRunning; const covered = stepReviewTo;
         const settled = await Promise.race([sr.then(() => true, () => true), sleep(CFG.stepReviewGrace * 1000).then(() => false)]);
@@ -1507,10 +1364,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     await abortReview(sid, sid ? sx(sid) : null, rec.promise);
     specReview = null; // release the round: a discarded review must not block maybeSpecReview in the next fix round (S.specReview stays for the contract)
   };
-  // Start (or reuse) the final review for the current round. A speculative review whose HEAD is still the
-  // current HEAD is awaited in place of the normal review (its text and verdict go through applyFinalReview
-  // unchanged); a stale one is aborted and the normal final review starts as before. Returns a normalized
-  // handle { sid, head, from, at, promise, spec } or null when review is off.
+  // Start or reuse the final review; a speculative review at the same HEAD is adopted, stale one discarded.
   const beginFinalReview = async () => {
     if (CFG.noReview) return null;
     const head = git(repo, 'rev-parse', 'HEAD');
@@ -1522,19 +1376,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       const sid = specReview.sid || (specReview.sidP ? await specReview.sidP.catch(() => null) : null);
       return { sid, head, from: specReview.from, at: specReview.at, promise: specReview.promise, spec: true, baseline: specReview.baseline, reused: specReview.reused, prev: specReview.prev, rec: specReview };
     }
-    // A discarded speculative review may have REUSED the previous reviewer session and already sent it
-    // this round's prompt. Re-selecting that same idle session would send the prompt a second time and
-    // duplicate it in the reviewer's context, so force a fresh session in that case. A fresh speculative
-    // session is not the reuse candidate, so the normal path is unchanged.
+    // A discarded speculative review that reused the session already got this prompt: force a fresh one to avoid duplication.
     let forceFresh = false;
     if (specReview) { const stale = specReview; await discardSpecReview(); forceFresh = !!stale.reused; } // settle asynchronous selection before deciding whether it reused context
     const fr = await startFinalReview(S.reviewRounds[S.reviewRounds.length - 1], forceFresh);
     return asNormalFr(fr);
   };
-  // The speculative review's turn was started with a direct prompt_async, not send(). When the normal
-  // driver adopts that live session, record that a turn is known to have begun (so a turn that completed
-  // before adoption is never misread as 'no-start') and bill its model as the reviewer. Preserve any
-  // recorded error and the last-activity timestamp: the driver's own watchdogs rely on them.
+  // Adopt the speculative session in the normal driver: bill reviewer, preserve error/activity, hand it the watchdog clocks.
   const reviewDriverReady = (sid) => {
     if (!sid) return;
     sessionModel.set(sid, REVIEW);
@@ -1542,26 +1390,15 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     const s = sx(sid);
     if (!s.sentAt) s.sentAt = now();
     if (!s.lastAct) s.lastAct = now();
-    // The adopted review now drives through waitTurn, whose think/watchdog clocks (S.turnStartAt,
-    // S.lastToolAt, S.lastTextAt) are only refreshed by events on S.activeSession. Hand them to this
-    // session so a healthy reviewer is never measured against the builder's stale clocks (a think-stall
-    // abort) and ca status shows the review's own activity. Do NOT pre-set sawBusy: a turn that never
-    // started must keep waitTurn's no-start grace (the poller, the event stream or an existing reply
-    // proves a real turn; see the adoption branch in finishFinalReview).
+    // Point watchdog clocks at this session; do not pre-set sawBusy so a slow start keeps its grace.
     S.activeSession = sid;
     S.turnStartAt = now(); S.lastToolAt = now(); S.lastTextAt = now();
   };
-  // Await the final review and record it. A healthy speculative review is handed to the normal review
-  // driver in place; one that did not finish (a transient error, a stale/missing reused reply or a message
-  // its poller cannot accept) falls back to the normal review, which drive()s the session with retries and
-  // detects auth, instead of turning the lane into "needs review" with an empty verdict.
+  // Await and record the final review; an unfinished speculative review falls back to normal review with retries.
   const finishFinalReview = async (fr) => {
     let rr;
     if (fr.spec) {
-      // Hand the healthy speculative review to the normal review driver AS SOON AS the final review is
-      // awaited (the builder and the CHECKs are done). Tell the dedicated poller to stop WITHOUT aborting
-      // its live model turn, and record the session so the driver never reads a completed turn as
-      // 'no-start'. The poller returns at once: an already-completed reply (ok), 'handoff', or a failure.
+      // Hand off without aborting the live turn; record session so a completed turn is not read as no-start.
       if (fr.rec) fr.rec.handoff = true;
       reviewDriverReady(fr.sid);
       rr = await fr.promise;
@@ -1569,14 +1406,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       rr = await fr.promise;
     }
     if (!rr.ok && fr.spec && (rr.reason === 'handoff' || rr.reason === 'busy-timeout')) {
-      // A healthy session that is still running (or only just finished) keeps its turn: drive the SAME
-      // session with the normal watchdog, lead steering (pumpInbox), stop/kick handling, auth and retry
-      // detection and the overall lane deadline. No new session and no replayed prompt, so one final
-      // review still covers this HEAD and lead notes reach the reviewer.
-      // A turn is known to have begun only if the poller or the event stream saw it busy, or a fresh reply
-      // already exists (it completed before adoption). Then waitTurn may skip its no-start grace. Otherwise
-      // leave the grace standing, so a slow start is never misread as an empty verdict (which would end the
-      // lane "needs review" with no fallback). Never pre-set sawBusy.
+      // A still-running healthy session keeps its turn: drive it with the normal watchdog, steering, stop/kick, auth and deadline.
+      // Pre-set sawBusy only if poller/status/fresh reply proves the turn began; otherwise keep no-start grace.
       const s0 = sx(fr.sid);
       if (rr.sawBusy) s0.sawBusy = true;
       else if (!s0.sawBusy) {
@@ -1588,27 +1419,21 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       if (o.ok) {
         rr = { sid: fr.sid, ok: true, reason: '', text: '' };
       } else {
-        // Keep the actionable auth detail (o.keys) so the auth branch below sets S.keysMessage exactly like
-        // the builder and normal-review paths; drop nothing the driver reported.
+        // Keep actionable auth detail (o.keys) for the auth branch below.
         rr = { sid: fr.sid, ok: false, reason: o.reason || 'error', text: '', ...(o.keys ? { keys: o.keys } : {}), ...(o.what ? { what: o.what } : {}) };
-        // A stop, the lane deadline or a dead server ends the lane as the builder path would: never start a
-        // fresh review (and never auto-accept a verdict) after the lead ended it.
+        // A stop, lane deadline or dead server ends the lane: never start a fresh review or auto-accept.
         if (o.reason === 'stopped' || o.reason === 'timeout' || o.reason === 'server-died') { reviewHalt = { reason: o.reason, exit: 1, forced: '' }; return; }
       }
     } else if (!rr.ok && fr.spec && rr.reason !== 'cancelled') {
       L(`== speculative review did not finish (${rr.reason}); running the normal final review`);
       await discardSpecReview();
       if (S.specReview) { S.specReview.used = false; save(true); }
-      // A reused session that produced no accepted fresh verdict (a cached id, a missing id, an
-      // unreadable reply) must not be reused again: force a fresh session so the same stale answer
-      // cannot be replayed. A non-reused failure may retry the normal path unchanged.
+      // A reused session with no accepted fresh verdict is not reused again; force fresh.
       const fr2 = await startFinalReview(fr.prev, fr.reused || rr.reason === 'stale');
       fr = asNormalFr(fr2);
       rr = await fr2.promise;
     }
-    // Freshness: a reused session may reply with its cached verdict (no new turn). Accept only a NEW
-    // assistant message id after the prompt; otherwise the old verdict is never applied and a fresh
-    // session re-reviews instead.
+    // Accept only a NEW assistant message id after the prompt; otherwise re-review in a fresh session.
     if (rr.ok) {
       let fresh = await freshReviewReply(fr.sid, fr.baseline);
       if (!fresh.ok && fr.reused) {
@@ -1627,27 +1452,23 @@ Message from the lead: ${rk.text}` : ''), model, agent);
 
   const contBrief = (cls, what) => `${brief}\n\n## Continuation (previous session stopped: ${cls}: ${what})\nAlready committed since the start:\n${git(repo, 'log', '--oneline', `${START}..HEAD`) || '(nothing)'}\nUncommitted changes:\n${git(repo, 'status', '--short') || '(none)'}\nCheck what is done, finish only the remaining steps, commit after each.` + CHECK_HELP;
   const resumeMsg = (cls, what) => `Your previous turn was interrupted (${cls}: ${what}). Run \`git log --oneline\` and \`git status\` to see where you are, then continue with the remaining steps of the brief. Commit after each step that works.`;
-  // A numbered brief step with no explicit "step N:" commit is not done. The builder gets a bounded number
-  // of focused continuations naming the missing steps before the lane ends as needs review.
+  // Missing explicit "step N:" commits get bounded focused continuations before needs review.
   const STEP_CONTINUES = Math.max(0, Number(process.env.STEP_CONTINUES || 2));
   const stepContinuation = (missing) => `You stopped before committing every numbered step of the brief. Missing: ${missing.map((n) => `step ${n}`).join(', ')}. Do not ask questions. Do not redo steps already committed (see \`git log --oneline\`): finish each remaining numbered step and commit it with the subject \`step N: <summary>\`.` + CHECK_HELP;
 
-  // Model slots: before a build session starts (and after a fallback model switch), wait until
-  // fewer than the model's cap of the OTHER running lanes use it. A crowded model must not get
-  // another session. While queued the lane shows it in its activity and ca stop still works.
+  // Model slots: wait until fewer than the model's cap of other running lanes use it; ca stop still works while queued.
   let queuedTotal = 0;
   const waitForSlot = async (model) => {
     const limits = parseLimits(process.env.CA_MAX_LANES_PER_MODEL || '');
     const t0 = now(); let logged = false;
     for (;;) {
-      // Only lanes that are alive and working hold a slot: queued lanes (or every lane over the limit
-      // would wait forever) and DEAD lanes (supervisor gone) do not.
+      // Only alive, working lanes hold slots; queued and dead lanes do not.
       const running = lanes().filter((l) => !l.s.result && l.id !== id && alive(l.s.pid) && !/^queued/.test(l.s.activity || '')).map((l) => (l.s.models && l.s.models.build) || '').filter(Boolean);
       const slot = laneSlots({ model, running, limits });
       if (slot.ok) break;
       if (!logged) { logged = true; say(`queued: ${slot.reason}`); L(`  ! queued: ${slot.reason}`); }
       S.activity = `queued: ${slot.reason}`; S.queuedMs = queuedTotal + (now() - t0);
-      // Waiting for a slot is not a stall: keep ca status from reading STALLED while we queue.
+      // Waiting for a slot is not a stall: keep ca status from reading STALLED.
       S.lastEventAt = now(); S.turnStartAt = now(); S.lastToolAt = now(); S.lastTextAt = now(); save();
       if (fs.existsSync(stopFile)) { const e = new Error('stopped'); e.caStop = true; throw e; }
       helperGuard(); orphanGuard();
@@ -1656,12 +1477,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     if (logged) { queuedTotal += now() - t0; S.queuedMs = queuedTotal; say(`slot free for ${model} after ${dur(now() - t0)}`); save(true); }
   };
 
-  // ---- run ----
   let exitCode = 1, reason = '', review = null, forcedResult = '', finalReviewed = false;
   server.events(onEvent, (up) => { S.sse = up; }).catch(() => {});
   try {
-    // Probe before the codearts server: a repo the lane cannot write to will fail every commit, so end
-    // the lane at once as failed instead of starting a server and spending model calls on a blocked disk.
+    // Probe writability before starting the server: a blocked disk would fail every commit.
     const wp = writeProbe(repo);
     if (!wp.ok) { L(`  ! repo not writable: ${wp.where}: ${wp.error}`); throw Object.assign(new Error('repo not writable'), { caWrite: true, where: wp.where, wpError: wp.error }); }
     say(`lane ${id}: starting codearts server in ${repo}`);
@@ -1671,13 +1490,12 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     ensureDash().then((u) => u && L(`dashboard: ${u}`));
     if (PRE_DIRTY.size) { S.preDirty = [...PRE_DIRTY].slice(0, 20); say(`note: ${PRE_DIRTY.size} file(s) were already dirty before the lane (excluded from the git gate): ${S.preDirty.slice(0, 5).join(', ')}`); }
 
-    // A wrong AK/SK is written to server.log at sign-in, before the first model call. Give the log up
-    // to 3 s, then end the lane at once instead of retrying for a minute. No retry, no backoff.
+    // Wrong AK/SK appears in server.log at sign-in: give it up to 3 s, then end at once with no retry.
     let startKeys = null;
     for (let i = 0; i < 30 && !startKeys; i++) { startKeys = keyProblem(buildModel, ''); if (!startKeys) await sleep(100); }
     if (startKeys) { L(`  ! ${startKeys.message}`); S.keysMessage = startKeys.message; throw Object.assign(new Error('auth'), { caAuth: true }); }
 
-    // BUILD (first wait for a free slot on the build model: a crowded model must not start a session)
+    // BUILD: wait for a slot on the build model first.
     await waitForSlot(buildModel);
     let sid = await newSession(`${task} build`); S.buildSession = sid; builderSessions.add(sid); S.attempt = 1;
     phase('build', 'sending brief'); L(`== build (${BUILD}) session ${sid}; ${checks.length} CHECK lines, ${stepCount} steps`);
@@ -1694,15 +1512,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       say(`resuming run ${S.resumes + 1} from ${START.slice(0, 7)} (${done ? done.split(/\r?\n/).length : 0} commits kept${notes ? ', lead notes' : ''})`);
       if (S.resumedBy) say(`resumed by ${S.resumedBy}`);
     }
-    // The initial build prompt carries a small bounded packet of the source files the brief names, so the
-    // worker starts from complete quoted context instead of spending turns rediscovering it. Sent once,
-    // here only: every continuation (contBrief, resumeMsg, review fix rounds) keeps the plain brief.
+    // Initial prompt includes the bounded context packet once; continuations keep the plain brief.
     await send(sid, first + builderContext(repo, brief) + CHECK_HELP, BUILD);
-    // A final "needs fixes" verdict no longer ends the lane. The findings go back to the same builder
-    // session (context kept), the gates run again and the review runs again, up to REVIEW_FIXES rounds.
-    // Review fix rounds do not count in S.fixes and every existing exit path (stop, timeout, auth,
-    // infra/unverified, write failure) still ends the outer loop as before.
-    // A resumed lane already spent some of its review-fix budget, so its rounds count too.
+    // A "needs fixes" verdict sends findings back to the same builder (context kept), up to REVIEW_FIXES
+    // rounds; review fix rounds count against the resumed budget too.
     let reviewFixRounds = Math.max(0, (S.reviewRounds || []).length - 1);
     for (;;) {
       let cleanEnd = false;
@@ -1710,9 +1523,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         const r = await drive(sid, buildModel, undefined, S.fixes ? 'fix' : 'build', resumeMsg, contBrief);
         sid = r.sid; S.buildSession = sid;
         if (!r.ok) { reason = r.reason; exitCode = r.exit || 1; if (r.keys) S.keysMessage = r.keys; break; }
-        // The builder is idle: give a step review still in flight a short grace so a nearly done finding
-        // can be steered in, then cancel it. The final review reads the whole range anyway, so waiting
-        // minutes for a slow step review only delays the gates (measured: 1.3 to 3.4 min per lane).
+        // Builder idle: give an in-flight step review a short grace, then cancel it (final review covers the range).
         if (stepReviewRunning) {
           const settled = await Promise.race([stepReviewRunning.then(() => true, () => true), sleep(CFG.stepReviewGrace * 1000).then(() => false)]);
           if (!settled) {
@@ -1731,24 +1542,18 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           continue; // a steer arrived right at the end: let the builder handle it
         }
         phase('gate', 'running gates');
-        // The git clean part runs first: a wrong tree ends the loop before any model call, and once it
-        // passes the final review can start and run while the CHECK lines run. The runner's own recovery
-        // paths (write probe, refused-commit fallback and ordinary uncommitted handling) run here, before
-        // the strict numbered-step proof, so a completed step the sandbox refused to commit is recovered
-        // instead of being reported as a missing step.
+        // Git clean runs first (wrong tree ends loop before model calls); runner recovery of a refused
+        // commit happens here before the strict step proof.
         let g = await gitCleanGate();
         if (!g.ok) {
-          // A blocked disk ends the build loop at once: the worker cannot commit, so a fix round is wasted.
+          // Blocked disk ends build loop at once: a fix round is wasted.
           if (g.write) { reason = g.reason; exitCode = 1; forcedResult = ''; say(`${g.what === 'repo writable' ? 'repo not writable' : 'commit could not be made'}; no fix round (${g.reason || g.what})`); break; }
           if (++S.fixes > CFG.fixes) { reason = `gates still failing after ${CFG.fixes} fix rounds: ${g.what}`; exitCode = 1; break; }
           say(`gate failed (${g.what}); fix round ${S.fixes}/${CFG.fixes}`);
           phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
           continue;
         }
-        // Git clean passed (or the runner just recovered a refused commit). Refresh the commit evidence
-        // after any fallback, then enforce the strict proof: a numbered brief step with no explicit
-        // "step N:" commit is not done. Send a focused continuation naming the missing steps (bounded);
-        // an unrelated wip commit never counts and a commit is never faked.
+        // Refresh commit evidence, then enforce the strict step proof; send bounded continuation naming missing steps.
         syncCommits();
         const missingSteps = uncommittedSteps(S.stepList, S.commitLog);
         if (stepCount > 0 && missingSteps.length) {
@@ -1765,36 +1570,28 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           say(`step ${missingSteps.join(', ')} still uncommitted after ${STEP_CONTINUES} continuation${STEP_CONTINUES === 1 ? '' : 's'}; needs review`);
           break;
         }
-        // Git clean and the strict step proof both passed: start the final review now (when review is on)
-        // and run the CHECK lines while it reviews. A speculative review that is still valid is awaited in
-        // place of a new one; a stale one is aborted and replaced. A CHECK that fails or cannot run aborts
-        // and discards this review. Record HEAD first: a CHECK that moves it or writes the tree makes this
-        // review stale, and that must be caught before the lane can be accepted as done.
+        // Gates passed: start final review and run CHECKs while it reviews; record HEAD first because
+        // a check that moves HEAD or dirties the tree makes the review stale.
         const headBeforeChecks = git(repo, 'rev-parse', 'HEAD');
         const fr = await beginFinalReview();
         g = await runChecks();
         if (!g.ok) {
           if (fr) { await discardFinalReview(fr); if (fr.spec) specReview = null; }
-          // A check that cannot run ends the build loop as unverified: no fix round (the worker cannot
-          // repair the machine), but a human must look, so exit 4 like needs review.
+          // A check that cannot run ends as unverified: no fix round, exit 4 for human review.
           if (g.infra) { reason = `checks couldn't run: ${g.what} (exit ${g.code})`; exitCode = 4; forcedResult = 'unverified'; say(`check could not run (${g.what}, exit ${g.code}); no fix round`); break; }
           if (++S.fixes > CFG.fixes) { reason = `checks failing after ${CFG.fixes} fix rounds: ${g.what} (exit ${g.code})`; forcedResult = 'checks failing'; exitCode = 1; break; }
           say(`gate failed (${g.what}); fix round ${S.fixes}/${CFG.fixes}`);
           phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
           continue;
         }
-        // The checks were green, but a CHECK line can write the working tree or move HEAD (a stray test,
-        // a formatter, a check that commits). The green checks and the review describe the content as it
-        // was before the CHECK ran, so that proof is stale the moment the tree or HEAD moved. Never mark a
-        // tree the checks changed as done: discard the stale review and require a commit through the same
-        // bounded fix path, then run the gates and the review again on the new HEAD.
+        // Checks were green but a CHECK can move HEAD or dirty the tree: that proof is stale, so discard
+        // the review and require a commit through the bounded fix path.
         const dirtyAfterChecks = dirty();
         const headAfterChecks = git(repo, 'rev-parse', 'HEAD');
         if (dirtyAfterChecks.length || headAfterChecks !== headBeforeChecks) {
           if (fr) { await discardFinalReview(fr); if (fr.spec) specReview = null; }
           const what = dirtyAfterChecks.length ? `${dirtyAfterChecks.length} uncommitted change${dirtyAfterChecks.length === 1 ? '' : 's'} left by the checks` : 'the checks moved HEAD';
-          // Same result family as a failing check (exit 1, "checks failing"): a non-canonical result
-          // would render as an idle lane with no attention flag and no resume, hiding it from the human.
+          // Same result family as failing check (exit 1, checks failing) so attention and resume stay visible.
           if (++S.fixes > CFG.fixes) { reason = `the checks changed the work after they passed, unresolved after ${CFG.fixes} fix round${CFG.fixes === 1 ? '' : 's'}: ${what}`; forcedResult = 'checks failing'; exitCode = 1; break; }
           say(`checks changed the work after they passed (${what}); fix round ${S.fixes}/${CFG.fixes}`);
           phase('fix', `fix round ${S.fixes}`);
@@ -1803,27 +1600,21 @@ Message from the lead: ${rk.text}` : ''), model, agent);
             : `The CHECK lines moved HEAD after the content was reviewed, so that review is stale. Run \`git log --oneline\` and \`git status\`, keep the working tree clean, and commit anything still uncommitted.`) + CHECK_HELP, buildModel);
           continue;
         }
-        // The checks passed on content that is still the reviewed HEAD and clean: wait for the
-        // overlapped review to end and record its verdict.
+        // Checks passed on clean reviewed HEAD: await review and record verdict.
         if (fr) {
           phase('review', 'reviewing');
           await finishFinalReview(fr);
           if (exitCode === 3) break;
-          // The lead stopped (or the lane deadline hit) while the adopted review was driven: end the lane
-          // as stopped/paused instead of falling through to a false success.
+          // Lead stopped or lane deadline hit during adopted review: end stopped/paused, never false success.
           if (reviewHalt) { reason = reviewHalt.reason; exitCode = reviewHalt.exit; forcedResult = reviewHalt.forced || ''; cleanEnd = false; say(`final review ended: ${reason}`); break; }
         }
-        // Acceptance revalidation: the reviewed commit must still be HEAD and the tree clean after the
-        // review. The reviewer is read-only, so a moved HEAD or a dirty tree means its verdict no longer
-        // describes the content: end needs review with an actionable reason instead of accepting done.
+        // Acceptance revalidation: HEAD must remain and tree stay clean after review, else needs review.
         if (reviewInvalidated) { reason = reviewInvalidated; exitCode = 4; forcedResult = 'needs review'; cleanEnd = false; say(`acceptance revalidation failed: ${reason}`); break; }
         reason = ''; exitCode = 0; cleanEnd = true; break;
       }
       syncCommits();
 
-      // REVIEW (read-only plan agent, different model). It reads code, not checks, so it still runs
-      // when the checks could not run (unverified): a reviewer asking for fixes wins over it. The clean
-      // success path already ran its review beside the checks, so this only covers the rest.
+      // Final review also runs for unverified (checks could not run); a reviewer fix request wins.
       if (!finalReviewed && (exitCode === 0 || forcedResult === 'unverified') && !CFG.noReview) {
         const fr = await beginFinalReview();
         phase('review', 'reviewing');
@@ -1833,8 +1624,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       }
 
       if (!cleanEnd) break; // a stop, timeout, auth, infra/unverified or write failure ends the lane
-      // The review said needs fixes and the budget still allows a round: send the findings to the same
-      // builder session and go through the build loop, gates and review again.
+      // Verdict needs fixes within budget: send findings to same builder session and loop again.
       if (!(S.verdict === 'needs fixes' && reviewFixRounds < REVIEW_FIXES && S.buildSession)) break;
       reviewFixRounds++;
       specReview = null; // a review fix round starts fresh: the next round may speculate again once its fix is committed and the tree is clean
@@ -1851,9 +1641,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     else { reason = `runner error: ${err.message}`; exitCode = 1; L(`! ${reason}`); }
   }
 
-  // ---- summary ----
   syncCommits();
-  // A lane that reaches LANE_TIMEOUT is paused, not failed: the safeguard worked and `--resume` continues it in place.
+  // LANE_TIMEOUT pauses the lane; --resume continues it in place.
   const end = decideEnd({ exitCode, forcedResult, reason, verdict: S.verdict, noReview: CFG.noReview });
   const finalExit = end.exitCode;
   finishState(S, { result: end.result, cause: end.cause, detail: reason, reason, exitCode: finalExit, activity: end.result });
@@ -1898,20 +1687,19 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   process.exit(finalExit);
 }
 
-// `ca lane <repo> <task> --detach`: same lane, background, log file, returns at once.
+// `ca lane <repo> <task> --detach`: background lane with log file, returns at once.
 export function cmdDetach(repoArg, task) {
   if (!repoArg || !task) die('usage: ca lane <repo> <task> [--detach]', 2);
   const repo = path.resolve(repoArg);
   const briefFile = path.join(repo, 'tasks', `${task}.md`);
   if (!task || !fs.existsSync(briefFile)) die(`usage: ca lane <repo> <task>   (needs ${briefFile})`, 2);
-  // Print the same brief warnings the foreground lane does, before the child starts.
+  // Print brief warnings before the child starts.
   for (const t of briefWarningLines(briefWarningsFor(repo, task) || [])) console.log(`brief warning: ${t}`);
   const id = laneId(repo, task);
   const logFile = path.join(repo, 'tasks', `${task}.lane.log`);
   const out = fs.openSync(logFile, 'a');
   const child = spawn(process.execPath, [CA_ENTRY, 'lane', repoArg, task, ...(process.argv.includes('--resume') ? ['--resume'] : [])], { detached: true, stdio: ['ignore', out, out], windowsHide: true });
-  // Return only once the lane is really running (its state.json carries this supervisor's pid), so an
-  // immediate `ca wait` / ca_wait finds it; if it dies at startup, say why and pass its exit code on.
+  // Return once state.json carries the child's pid so an immediate wait finds it; on startup death report exit.
   const stateFile = path.join(repo, 'tasks', `${task}.lane`, 'state.json');
   let exited = null; child.on('exit', (code) => { exited = code ?? 1; });
   const t0 = now();

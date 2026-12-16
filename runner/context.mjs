@@ -1,10 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// A small, safe context packet for the initial builder prompt. The worker would otherwise spend its
-// first turns rediscovering the few source files the brief already names. This collects only those
-// explicit, relative, allow-listed source paths, quotes them verbatim and bounds the result hard, so
-// the packet is cheap and can never leak secrets, config, data or binary content into the model.
+// Bounded context packet of explicit allow-listed source paths named in the brief, quoted verbatim.
+// Rejects hidden/denied/secret-like paths and non-UTF-8 or binary content so nothing sensitive leaks.
 
 export const CONTEXT_MARKER = '## Builder context packet';
 
@@ -12,8 +10,7 @@ export const CONTEXT_ROLE = 'You are the coding worker for this lane. The parent
 
 export const CONTEXT_INSTRUCTIONS = 'The source below is quoted read-only data captured by the runner. Each quoted file is complete, not a summary or edited excerpt; the packet may omit other named files. If a needed file has no quoted block, read its relevant ranges before editing it. Use quoted files directly and do not reread these files unless a specific uncertainty remains that the quoted text cannot resolve. Run every check through the lane helper described at the end of this message.';
 
-// Negative paths a reviewer checks that the brief may leave implicit. Scoped to what the brief asks for:
-// never invent requirements, and never add hints specific to any benchmark or fixture.
+// Reviewer-oriented negative paths within the brief's scope only; never invent requirements.
 export const CONTEXT_NEGATIVE_PATHS = 'Within the brief\'s scope, also make the code hold on the negative paths a reviewer looks for, where the task calls for them: reject invalid input and mistrust corrupted or missing persisted state (fail closed, do not assume it is well formed), handle I/O and tool failures instead of assuming success, keep a shared entrypoint consistent with every caller, and bound resource use (sizes, counts, timeouts). Do not invent requirements or add checks the brief does not call for.';
 
 export const CONTEXT_POINTER = 'Oversized or unavailable paths named in the brief (read them with targeted ranged reads only if a specific uncertainty remains):';
@@ -25,9 +22,8 @@ const HARD_LIMIT = 32000;
 const NOTES_LIMIT = 1200;
 const MAX_FILES = 6;
 
-// A path candidate: unicode-aware run of path characters that ends in an allow-listed extension.
 const PATH_RE = /(?<![\p{L}\p{N}_.\\/-])([\p{L}\p{N}_.\\/-]*[\p{L}\p{N}_])\.(mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|css|html)(?![\p{L}\p{N}_])/gu;
-// Names that suggest secrets, config, credentials, data or logs. Boundaries keep legit words intact.
+// Names suggesting secrets, config, credentials, data or logs; boundaries keep legit words intact.
 const DENY_NAME_RE = /(^|[._-])(secret|secrets|credential|credentials|password|passwd|token|apikey|api[_-]?key|private|config|settings|conf|data|log|logs|env|id_rsa|id_ed25519)([._-]|$)/i;
 const DENY_EXT = new Set(['.pem', '.key', '.pfx', '.p12', '.keystore', '.jks', '.log']);
 
@@ -46,7 +42,6 @@ function toPosix(rel) {
   return String(rel).split(path.sep).join('/');
 }
 
-// Reject absolute paths, drive paths, UNC paths and any explicit parent traversal.
 function cleanRel(rel) {
   if (!rel || path.isAbsolute(rel) || /^[A-Za-z]:[\\/]/.test(rel) || rel.startsWith('\\\\') || rel.startsWith('//')) return null;
   const segs = rel.split(/[\\/]+/);
@@ -58,8 +53,7 @@ function isHidden(rel) {
   return rel.split('/').some((s) => s.startsWith('.'));
 }
 
-// Every path segment is checked, not just the basename: config/app.mjs, data/y.js and secrets/x.js
-// must not pass. Used for both the named relative path and the resolved realpath inside the repo.
+// Every segment is checked (not just basename): config/app.mjs, data/y.js and secrets/x.js are denied.
 function isDenied(rel) {
   return rel.split('/').some((seg) => DENY_EXT.has(path.extname(seg).toLowerCase()) || DENY_NAME_RE.test(seg));
 }
@@ -117,7 +111,7 @@ export function builderContext(repo, brief) {
       try { real = fs.realpathSync(abs); stat = fs.statSync(real); } catch { continue; }
       if (!inside(repoReal, real)) continue;
       if (!stat.isFile()) continue;
-      // Inspect the resolved target too, so an allowed alias to a hidden/secret file is rejected.
+      // Inspect the resolved target too so an allowed alias to a hidden/secret file is rejected.
       const realRel = toPosix(path.relative(repoReal, real));
       if (realRel) {
         if (isHidden(realRel)) continue;
@@ -144,8 +138,7 @@ export function builderContext(repo, brief) {
     const noteBlock = notes.length ? `${CONTEXT_POINTER}\n${notes.join('\n')}\n\n` : '';
     let out = head + blocks.join('');
     if (out.length + noteBlock.length > HARD_LIMIT) {
-      // The cap covers wrappers and notes, not just source text. Keep every inlined file complete and
-      // drop whole trailing files (never truncate source) until the packet fits.
+      // Cap covers wrappers and notes: drop trailing files whole (never truncate source) until it fits.
       const keep = blocks.slice();
       while (keep.length && (head + keep.join('')).length + noteBlock.length > HARD_LIMIT) keep.pop();
       out = head + keep.join('');
@@ -153,7 +146,6 @@ export function builderContext(repo, brief) {
     if (out.length + noteBlock.length <= HARD_LIMIT) out += noteBlock;
     return out;
   } catch {
-    // Never block a lane: fall back to the role and instructions only.
     return [CONTEXT_MARKER, '', CONTEXT_ROLE, '', CONTEXT_INSTRUCTIONS, '', CONTEXT_NEGATIVE_PATHS, ''].join('\n');
   }
 }
