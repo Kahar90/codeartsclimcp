@@ -2,12 +2,13 @@
 // tools/bench.mjs: time the lead's real loop on a fixed task, so speed claims are measured, not guessed.
 //   node tools/bench.mjs --label <name> [--route B|C|D] [--workload S|M] [--runs 2] [--ca <path to ca.mjs>] [--fixes 2]
 //                        [--env K=V ...] [--e2-line "<brief line>"|none] [--fake [scenario ...]] [--results <file>]
-//                        [--variant <name>]
+//                        [--variant <name>] [--meter]
 // --variant names what is being compared (a runner version, a setting) and is recorded in each row; it defaults
 // to the route letter. tools/bench-report.mjs --compare <candidate>,<baseline> compares two variants.
 // Workloads (WORKLOADS below): M, the default, is the 4-step notes API in bench/fixture; S is the usage.mjs CLI
 // from the lane-performance pilot (bench/fixture-s, the pilot's start revision and brief).
-// Routes change only the brief: B is the workload's brief as written (CA defaults). C (experiment E1) lists the
+// Routes change only the brief: B is the workload's brief as written (CA defaults; since 0.14.0 a brief with a CHECK
+// line runs COMMIT: runner and HANDTEST: batch by default). C (experiment E1) lists the
 // lead's acceptance tests as CHECK lines (S copies bench/accept/S.check.mjs in as checks/accept.check.mjs; M's
 // brief already checks its contract) and adds the runner's own brief lines: HANDTEST: off (E1, the builder rule
 // lives in the runner) and the E2 line, COMMIT: runner by default (the runner commits). --e2-line replaces that
@@ -22,6 +23,11 @@
 // the loop, the workload's blind hidden suite (bench/hidden/<W>.hidden.mjs, never copied into a lane) runs.
 // Each run appends one row to bench/results.jsonl (gitignored; --results picks another file); tools/bench-report.mjs
 // summarizes the rows.
+// --meter counts every model call each run's lanes make through a local logging proxy in front of MaaS
+// (tools/meter.mjs) and stores it as row.metered { calls, errors, input, output, reasoning, cacheRead, fresh }, next
+// to row.fresh, which counts only the turns the lane events report. Use it to compare runner versions that make
+// different side calls (0.12.0 also calls the model for session titles and memory). Each call is logged in
+// <run dir>.meter.jsonl.
 // --fake runs every lane against checks/lib/fake-codearts.cjs (scenarios default to one write + commit, then ok), with
 // this checkout's runner, a private settings file and fake credentials: a plumbing dry run, no model calls.
 import { spawn, spawnSync } from 'node:child_process';
@@ -30,6 +36,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { profileLane, summarize } from './lane-profile.mjs';
+import { MAAS_DEFAULT, startMeter } from './meter.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -40,7 +47,8 @@ const WORKLOADS = {
 };
 // Each route's own brief lines, before the E2 line. Route C: HANDTEST: off gives the builder the E1 rule
 // (runner/briefmode.mjs); the scope line lets the test files that rule invites under checks/ pass the workload's
-// file limit. Route D: HANDTEST: batch. Every route but B also lists the acceptance test as a CHECK line.
+// file limit. Route D: HANDTEST: batch. Every route but B also lists the acceptance test as a CHECK line, and a new
+// test file under checks/ never counts as out of scope there (outsideScope).
 const ROUTE_LINES = {
   B: null,
   C: ['HANDTEST: off', 'Scope: new test files under checks/ are allowed (the one exception to the file limits above).'],
@@ -50,7 +58,7 @@ const ROUTE_LINES = {
 const argv = process.argv.slice(2);
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const fail = (m) => { console.error(m); process.exit(2); };
-const label = opt('--label'); if (!label) fail('usage: node tools/bench.mjs --label <name> [--route B|C|D] [--workload S|M] [--runs N] [--ca <ca.mjs>] [--fixes N] [--env K=V ...] [--e2-line "<line>"] [--fake [scenario ...]] [--results <file>] [--variant <name>]');
+const label = opt('--label'); if (!label) fail('usage: node tools/bench.mjs --label <name> [--route B|C|D] [--workload S|M] [--runs N] [--ca <ca.mjs>] [--fixes N] [--env K=V ...] [--e2-line "<line>"] [--fake [scenario ...]] [--results <file>] [--variant <name>] [--meter]');
 const route = opt('--route', 'B'); if (!(route in ROUTE_LINES)) fail(`unknown route ${route} (${Object.keys(ROUTE_LINES).join(', ')})`);
 const variant = opt('--variant', route); if (!variant || variant.startsWith('--')) fail('--variant takes a name');
 const workload = opt('--workload', 'M'); const W = WORKLOADS[workload]; if (!W) fail(`unknown workload ${workload} (${Object.keys(WORKLOADS).join(' or ')})`);
@@ -150,19 +158,23 @@ Constraints: no em dashes. ${W.only}
 ${routeLines.map((x) => `${x}\n`).join('')}`);
 }
 
-// Files the lanes changed outside the workload's scope. tasks/ is the lead's; route C may add new test files under checks/.
+// Files the lanes changed outside the workload's scope. tasks/ is the lead's. Every route that copies the acceptance
+// file (all but B) may add new test files under checks/: route C's brief invites them, and holding route D or a
+// variant to a stricter rule than C would count the same edit against one route only.
 function outsideScope(dir, start, visible) {
   const rows = git(dir, 'diff', '--name-status', `${start}..HEAD`).stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
   return rows.filter(([st, f]) => !(f.startsWith('tasks/') || W.scope.some((s) => f === s || (s.endsWith('/') && f.startsWith(s)))
-    || (route === 'C' && st === 'A' && f.startsWith('checks/') && !visible.includes(f)))).map(([, f]) => f);
+    || (route !== 'B' && st === 'A' && f.startsWith('checks/') && !visible.includes(f)))).map(([, f]) => f);
 }
 function hidden(dir) {
   const r = spawnSync(process.execPath, [path.join(ROOT, 'bench', 'hidden', `${workload}.hidden.mjs`), dir, '--json'], { encoding: 'utf8', timeout: 300000 });
   try { return JSON.parse(r.stdout.trim().split(/\r?\n/).pop()); } catch { return { passed: 0, total: null, failed: [], error: (r.stderr || r.stdout || '').slice(0, 300) }; }
 }
 
-async function runOne(i, env) {
+async function runOne(i, env0) {
   const { dir, brief, start } = prepare(i);
+  const key = path.basename(dir);
+  const env = meter ? { ...env0, MAAS_BASE_URL: meter.url(key) } : env0;
   const checks = checkLines(brief);
   const t0 = Date.now(); const lanes = [];
   let l = await lane(dir, W.task, env); lanes.push(l); let ck = runChecks(dir, checks);
@@ -184,6 +196,7 @@ async function runOne(i, env) {
     cacheRead: fresh('cacheRead'),
     reported: lanes.some((x) => x.reported != null) ? lanes.reduce((a, x) => a + (x.reported || 0), 0) : null,
     fixRounds: lanes.reduce((a, x) => a + (x.fixes || 0), 0) + lanes.length - 1, fixLanes: lanes.length - 1,
+    metered: meter ? meter.totals(key) : null,
     outOfScope: outsideScope(dir, start, visible),
     tags: Object.fromEntries(Object.entries(tags).map(([k, r]) => [k, { turns: r.turns, ms: r.ms, fresh: r.fresh, total: r.total }])),
     lead: null, // lead time and tokens: not measured here (the acceptance tests are pre-written); mission control adds them
@@ -191,14 +204,16 @@ async function runOne(i, env) {
     checkOk: ck.status === 0, pass: l.result === 'done' && l.verdict === 'ready' && ck.status === 0 };
   row.hidden = hidden(dir);
   fs.appendFileSync(resultsFile, JSON.stringify(row) + '\n');
-  console.log(`run ${i}: ${row.pass ? 'PASS' : 'FAIL'} ${mins(wallMs)} lanes ${lanes.map((x) => `${x.task} ${mins(x.ms)} ${x.result}/${x.verdict || '-'}`).join(' -> ')} check ${row.checkOk ? 'ok' : 'FAIL'} hidden ${row.hidden.passed}/${row.hidden.total} fresh ${row.fresh.total ?? '?'} turns ${row.builderTurns}+${row.reviewerTurns} outside ${row.outOfScope.length}`);
+  console.log(`run ${i}: ${row.pass ? 'PASS' : 'FAIL'} ${mins(wallMs)} lanes ${lanes.map((x) => `${x.task} ${mins(x.ms)} ${x.result}/${x.verdict || '-'}`).join(' -> ')} check ${row.checkOk ? 'ok' : 'FAIL'} hidden ${row.hidden.passed}/${row.hidden.total} fresh ${row.fresh.total ?? '?'}${row.metered ? ` metered ${row.metered.fresh} in ${row.metered.calls} calls` : ''} turns ${row.builderTurns}+${row.reviewerTurns} outside ${row.outOfScope.length}`);
   return row;
 }
 
 fs.mkdirSync(base, { recursive: true });
 const env = { ...(fake ? fakeEnv() : {}), ...extraEnv };
-console.log(`bench ${label}: route ${route}${variant !== route ? ` (variant ${variant})` : ''}, workload ${workload}, ${runs} parallel run(s) with ca ${version || '(unknown)'}${fake ? ' against the fake server' : ''}${Object.keys(extraEnv).length ? ' env ' + JSON.stringify(extraEnv) : ''}`);
+const meter = argv.includes('--meter') ? await startMeter({ upstream: env.MAAS_BASE_URL || process.env.MAAS_BASE_URL || MAAS_DEFAULT, logFile: (key) => path.join(base, `${key}.meter.jsonl`) }) : null;
+console.log(`bench ${label}: route ${route}${variant !== route ? ` (variant ${variant})` : ''}, workload ${workload}, ${runs} parallel run(s) with ca ${version || '(unknown)'}${fake ? ' against the fake server' : ''}${Object.keys(extraEnv).length ? ' env ' + JSON.stringify(extraEnv) : ''}${meter ? ', metering every model call' : ''}`);
 const rows = await Promise.all(Array.from({ length: runs }, (_, i) => runOne(i + 1, env)));
+await meter?.close();
 const ok = rows.filter((r) => r.pass);
 console.log(`bench ${label}: ${ok.length}/${rows.length} passed; median ${ok.length ? mins(median(ok.map((r) => r.wallMs))) : 'n/a'} (all runs: ${rows.map((r) => mins(r.wallMs)).join(', ')})`);
 process.exit(ok.length === rows.length ? 0 : 1);

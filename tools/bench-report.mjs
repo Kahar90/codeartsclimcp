@@ -9,7 +9,9 @@
 // Decision rule (docs/lane-performance-plan.md section 5), per workload, then across all workloads:
 // route C is adopted over B only if, on medians, C takes at least 25% less wall time AND at least 25% fewer fresh
 // worker tokens, its hidden-case pass rate is the same or better, and no C run edits an out-of-scope file that no
-// B run edited. Fewer than 3 runs on either side marks the verdict provisional.
+// B run edited. Fewer than 3 runs on either side marks the verdict provisional. The rule reads `fresh` (the lane
+// profile's turns); the metered rows (tools/bench.mjs --meter: every model call, side calls included) print next to
+// it for the reader and do not change the verdict. A run without --meter shows them as unknown.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,10 +30,15 @@ const METRICS = {
   builderTurns: (r) => r.builderTurns,
   reviewerTurns: (r) => r.reviewerTurns,
   freshTotal: (r) => r.fresh?.total ?? null,
+  meteredFresh: (r) => r.metered?.fresh ?? null,
+  meteredCalls: (r) => r.metered?.calls ?? null,
   freshInput: (r) => r.fresh?.input ?? null,
   freshOutput: (r) => r.fresh?.output ?? null,
   freshReasoning: (r) => r.fresh?.reasoning ?? null,
   freshCacheWrite: (r) => r.fresh?.cacheWrite ?? null,
+  meteredInput: (r) => r.metered?.input ?? null,
+  meteredOutput: (r) => r.metered?.output ?? null,
+  meteredReasoning: (r) => r.metered?.reasoning ?? null,
   freshBuild: (r) => r.freshByRole?.build ?? null,
   freshReview: (r) => r.freshByRole?.review ?? null,
   reported: (r) => r.reported,
@@ -94,7 +101,7 @@ export function report(rows, compare = null) {
   return { by, candidate: cand, baseline: base, workloads, decision: { verdict: overall, provisional: ds.some((d) => d.provisional), across: Object.keys(workloads).sort() } };
 }
 
-const fmt = (k, v) => (v == null ? '?' : /Ms$/.test(k) ? `${(v / 1000).toFixed(0)}s` : /^fresh|reported/.test(k) && v >= 1000 ? `${(v / 1000).toFixed(1)}k` : Number.isInteger(v) ? String(v) : v.toFixed(1));
+const fmt = (k, v) => (v == null ? '?' : /Ms$/.test(k) ? `${(v / 1000).toFixed(0)}s` : /^fresh|^metered(?!Calls)|reported/.test(k) && v >= 1000 ? `${(v / 1000).toFixed(1)}k` : Number.isInteger(v) ? String(v) : v.toFixed(1));
 const cell = (k, s) => `${fmt(k, s.median)} [${s.range ? `${fmt(k, s.range[0])}-${fmt(k, s.range[1])}` : '?'}]${s.unknown ? ` (${s.unknown}?)` : ''}`;
 
 function print(rep, skipped) {
