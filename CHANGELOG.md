@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 (2026-12-16)
+
+- Faster MCP reads for lane status, summaries and plans.
+- Use a custom OpenAI-compatible endpoint for builds or reviews.
+- Ignore questions in inline code and context summaries when detecting blockers.
+
 ## 0.9.1 (2026-11-11)
 
 Updates

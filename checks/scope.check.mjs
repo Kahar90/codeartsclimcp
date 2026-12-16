@@ -21,7 +21,7 @@ fs.mkdirSync(path.join(tmp, 'localappdata'), { recursive: true });
 const env = {
   ...process.env, HOME: home, USERPROFILE: home, APPDATA: appdata, LOCALAPPDATA: path.join(tmp, 'localappdata'), XDG_CONFIG_HOME: '',
   CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir, CA_CLAUDE_CLI: 'none',
-  CA_SETTINGS: settings, CA_REGISTRY: reg, CA_DASH: '0',
+  CA_SETTINGS: settings, CA_REGISTRY: reg, CA_DASH: '0', CODEARTS_EXE: process.execPath,
 };
 delete env.XDG_CONFIG_HOME;
 const ca = (args) => { const r = spawnSync(process.execPath, [CA, ...args], { cwd: tmp, env, encoding: 'utf8', timeout: 90000, input: '' }); return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), stdout: r.stdout || '' }; };
