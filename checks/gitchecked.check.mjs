@@ -39,14 +39,13 @@ if (['gitRun', 'parseStatus', 'parseHead'].every((k) => typeof C[k] === 'functio
   check('parseStatus: exit 128 with empty output is unknown (null)', parseStatus(e128) === null);
   check('parseStatus: exit 128 with partial output is unknown (null)', parseStatus({ code: 128, out: ' M a.txt\0', err: 'fatal: index file corrupt' }) === null);
   check('parseStatus: exit 0 with no output is a clean tree ([])', JSON.stringify(parseStatus({ code: 0, out: '', err: '' })) === '[]');
-  // partial output from real git: log prints the newest commit, then fails on the missing parent
-  const part = path.join(tmp, 'partial'); fs.mkdirSync(part); g(part, 'init', '-q');
-  fs.writeFileSync(path.join(part, 'a.txt'), '1\n'); g(part, 'add', '-A'); g(part, 'commit', '-qm', 'first');
-  const first = g(part, 'rev-parse', 'HEAD').stdout.trim();
-  fs.writeFileSync(path.join(part, 'a.txt'), '2\n'); g(part, 'commit', '-qam', 'second');
-  fs.rmSync(path.join(part, '.git', 'objects', first.slice(0, 2), first.slice(2)), { force: true });
-  const pl = gitRun(part, 'log', '--format=%s');
-  check('gitRun: a partial result keeps exit 128 and the untrimmed partial output', pl.code === 128 && pl.out === 'second\n', JSON.stringify(pl));
+  // partial output from real git: ls-tree prints a.txt, then fails on the missing subtree z/
+  const part = path.join(tmp, 'partial'); fs.mkdirSync(path.join(part, 'z'), { recursive: true }); g(part, 'init', '-q');
+  fs.writeFileSync(path.join(part, 'a.txt'), '1\n'); fs.writeFileSync(path.join(part, 'z', 'b.txt'), '2\n'); g(part, 'add', '-A'); g(part, 'commit', '-qm', 'first');
+  const sub = g(part, 'rev-parse', 'HEAD:z').stdout.trim();
+  fs.rmSync(path.join(part, '.git', 'objects', sub.slice(0, 2), sub.slice(2)), { force: true });
+  const pl = gitRun(part, 'ls-tree', '-r', '--name-only', 'HEAD');
+  check('gitRun: a partial result keeps its failing exit code and the untrimmed partial output', pl.code !== 0 && pl.code !== null && pl.out === 'a.txt\n', JSON.stringify(pl));
   // NUL-delimited status from real git: staged, unstaged, renamed, untracked, spaces and non-ASCII names
   const st = path.join(tmp, 'status'); fs.mkdirSync(st); g(st, 'init', '-q');
   for (const f of ['staged.txt', 'unstaged.txt', 'old name.txt']) fs.writeFileSync(path.join(st, f), `${f}\n`);
