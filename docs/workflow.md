@@ -25,7 +25,7 @@ For example, suppose the repo is `/work/app` and `npm test` covers a parser bug.
 CHECK: npm test
 ```
 
-4. Call `ca_brief_check` and then `ca_lane_start`, both with `{"repo":"/work/app","task":"parser"}`. Resolve meaningful warnings before starting. Use the **returned lane ID** with `ca_wait {"lanes":["app--parser"],"timeout_s":55}`. On exit 124 call it again. Avoid polling `ca_status`.
+4. Call `ca_brief_check` and then `ca_lane_start`, both with `{"repo":"/work/app","task":"parser"}`. Resolve meaningful warnings before starting. Use the **returned lane ID** to wait. If your harness can run a shell command in the background, start one `ca wait app--parser --any --timeout 3000` and read its exit code when it finishes; each extra wait call re-reads the whole conversation. Otherwise call `ca_wait {"lanes":["app--parser"],"timeout_s":55}` and on exit 124 call it again. Avoid polling `ca_status`.
 5. Read `ca_summary {"lane":"app--parser"}` and inspect the diff, gates and review verdict. Use `ca_tail` only to diagnose problems. Verify the changed behavior, including UI when relevant. There is no landing step for an in-place lane.
 6. Close with `ca_plan_close {"id":"app","reason":"Verified"}`, substituting the actual ID and outcome. Close abandoned plans too. Report commits, checks, reviewer disagreements and remaining issues. Only push when requested.
 
