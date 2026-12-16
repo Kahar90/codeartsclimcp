@@ -2,6 +2,9 @@
 // tools/bench.mjs: time the lead's real loop on a fixed task, so speed claims are measured, not guessed.
 //   node tools/bench.mjs --label <name> [--route B|C] [--workload S|M] [--runs 2] [--ca <path to ca.mjs>] [--fixes 2]
 //                        [--env K=V ...] [--e2-line "<brief line>"|none] [--fake [scenario ...]] [--results <file>]
+//                        [--variant <name>]
+// --variant names what is being compared (a runner version, a setting) and is recorded in each row; it defaults
+// to the route letter. tools/bench-report.mjs --compare <candidate>,<baseline> compares two variants.
 // Workloads (WORKLOADS below): M, the default, is the 4-step notes API in bench/fixture; S is the usage.mjs CLI
 // from the lane-performance pilot (bench/fixture-s, the pilot's start revision and brief).
 // Routes change only the brief: B is the workload's brief as written (CA defaults). C (experiment E1) lists the
@@ -40,8 +43,9 @@ const E1_LINES = ['HANDTEST: off', 'Scope: new test files under checks/ are allo
 const argv = process.argv.slice(2);
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const fail = (m) => { console.error(m); process.exit(2); };
-const label = opt('--label'); if (!label) fail('usage: node tools/bench.mjs --label <name> [--route B|C] [--workload S|M] [--runs N] [--ca <ca.mjs>] [--fixes N] [--env K=V ...] [--e2-line "<line>"] [--fake [scenario ...]] [--results <file>]');
+const label = opt('--label'); if (!label) fail('usage: node tools/bench.mjs --label <name> [--route B|C] [--workload S|M] [--runs N] [--ca <ca.mjs>] [--fixes N] [--env K=V ...] [--e2-line "<line>"] [--fake [scenario ...]] [--results <file>] [--variant <name>]');
 const route = opt('--route', 'B'); if (!['B', 'C'].includes(route)) fail(`unknown route ${route} (B or C)`);
+const variant = opt('--variant', route); if (!variant || variant.startsWith('--')) fail('--variant takes a name');
 const workload = opt('--workload', 'M'); const W = WORKLOADS[workload]; if (!W) fail(`unknown workload ${workload} (${Object.keys(WORKLOADS).join(' or ')})`);
 const e2Opt = opt('--e2-line', null); if (e2Opt != null && route !== 'C') fail('--e2-line applies to route C only');
 const e2Line = route !== 'C' || e2Opt === 'none' || e2Opt === '' ? null : (e2Opt ?? 'COMMIT: runner');
@@ -165,7 +169,7 @@ async function runOne(i, env) {
   const { roles, tags } = summarize(turns);
   const fresh = (f) => Object.values(roles).reduce((a, r) => (r[f] == null ? a : (a ?? 0) + r[f]), null);
   const firsts = lanes.map((x) => x.firstCheckPassAt).filter((x) => x != null);
-  const row = { at: new Date().toISOString(), label, version, route, workload, e2: e2Line, fake: !!fake, env: extraEnv, run: i, dir,
+  const row = { at: new Date().toISOString(), label, version, route, variant, workload, e2: e2Line, fake: !!fake, env: extraEnv, run: i, dir,
     wallMs, firstCheckPassMs: firsts.length ? Math.min(...firsts) - t0 : null,
     builderTurns: roles.build?.turns ?? 0, reviewerTurns: roles.review?.turns ?? 0,
     fresh: { input: fresh('input'), output: fresh('output'), reasoning: fresh('reasoning'), cacheWrite: fresh('cacheWrite'), total: turns.length ? Object.values(roles).reduce((a, r) => a + r.fresh, 0) : null },
@@ -186,7 +190,7 @@ async function runOne(i, env) {
 
 fs.mkdirSync(base, { recursive: true });
 const env = { ...(fake ? fakeEnv() : {}), ...extraEnv };
-console.log(`bench ${label}: route ${route}, workload ${workload}, ${runs} parallel run(s) with ca ${version || '(unknown)'}${fake ? ' against the fake server' : ''}${Object.keys(extraEnv).length ? ' env ' + JSON.stringify(extraEnv) : ''}`);
+console.log(`bench ${label}: route ${route}${variant !== route ? ` (variant ${variant})` : ''}, workload ${workload}, ${runs} parallel run(s) with ca ${version || '(unknown)'}${fake ? ' against the fake server' : ''}${Object.keys(extraEnv).length ? ' env ' + JSON.stringify(extraEnv) : ''}`);
 const rows = await Promise.all(Array.from({ length: runs }, (_, i) => runOne(i + 1, env)));
 const ok = rows.filter((r) => r.pass);
 console.log(`bench ${label}: ${ok.length}/${rows.length} passed; median ${ok.length ? mins(median(ok.map((r) => r.wallMs))) : 'n/a'} (all runs: ${rows.map((r) => mins(r.wallMs)).join(', ')})`);

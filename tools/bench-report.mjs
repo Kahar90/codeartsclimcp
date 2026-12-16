@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // tools/bench-report.mjs: summarize bench/results.jsonl per workload and route, and apply the E1 decision rule.
-//   node tools/bench-report.mjs [--results <file>] [--label <regex>] [--include-fake] [--json]
+//   node tools/bench-report.mjs [--results <file>] [--label <regex>] [--include-fake] [--json] [--compare <candidate>,<baseline>]
+// --compare groups rows by variant (tools/bench.mjs --variant; a row without one counts as its route letter) and
+// applies the same rule to <candidate> against <baseline>. Without it the report groups by route: C against B.
 // Rows come from tools/bench.mjs. Rows without a route and workload (older bench versions) and --fake dry-run rows
 // are skipped unless asked for. Every metric prints as "median [min-max]" over all runs of a group, failed runs
 // included: a run that never verified still spent its wall time and tokens.
@@ -53,9 +55,9 @@ export function summarizeGroup(rows) {
   };
 }
 
-// The section 5 rule for one workload: C against B.
-export function decide(b, c) {
-  if (!b || !c) return { verdict: 'insufficient', reasons: [`missing route ${!b ? 'B' : 'C'}`] };
+// The section 5 rule for one workload: the candidate c against the baseline b (route C against B by default).
+export function decide(b, c, names = { base: 'route B', cand: 'route C' }) {
+  if (!b || !c) return { verdict: 'insufficient', reasons: [`missing ${!b ? names.base : names.cand}`] };
   const reasons = []; const checks = {};
   const cut = (k) => { const x = b.metrics[k].median; const y = c.metrics[k].median; return x == null || y == null || x === 0 ? null : (x - y) / x; };
   checks.wall = cut('wallMs'); checks.fresh = cut('freshTotal');
@@ -73,17 +75,23 @@ export function decide(b, c) {
 }
 const pct = (x) => `${Math.round(x * 100)}%`;
 
-export function report(rows) {
-  const by = {};
-  for (const r of rows) ((by[r.workload] ||= {})[r.route] ||= []).push(r);
+// Group rows per workload, then per route (default) or per variant (compare), and decide per workload and
+// overall. `routes` holds the groups either way, keyed by route letter or variant name.
+export function report(rows, compare = null) {
+  const by = compare ? 'variant' : 'route';
+  const cand = compare ? compare.candidate : 'C';
+  const base = compare ? compare.baseline : 'B';
+  const key = (r) => (compare ? r.variant || r.route : r.route);
+  const grouped = {};
+  for (const r of rows) ((grouped[r.workload] ||= {})[key(r)] ||= []).push(r);
   const workloads = {};
-  for (const [w, routes] of Object.entries(by)) {
-    const groups = Object.fromEntries(Object.entries(routes).map(([rt, list]) => [rt, summarizeGroup(list)]));
-    workloads[w] = { routes: groups, decision: decide(groups.B, groups.C) };
+  for (const [w, sets] of Object.entries(grouped)) {
+    const groups = Object.fromEntries(Object.entries(sets).map(([k, list]) => [k, summarizeGroup(list)]));
+    workloads[w] = { routes: groups, decision: decide(groups[base], groups[cand], { base: `${by} ${base}`, cand: `${by} ${cand}` }) };
   }
   const ds = Object.values(workloads).map((x) => x.decision);
   const overall = !ds.length ? 'insufficient' : ds.some((d) => d.verdict === 'insufficient') ? 'insufficient' : ds.every((d) => d.verdict === 'adopt') ? 'adopt' : 'reject';
-  return { workloads, decision: { verdict: overall, provisional: ds.some((d) => d.provisional), across: Object.keys(workloads).sort() } };
+  return { by, candidate: cand, baseline: base, workloads, decision: { verdict: overall, provisional: ds.some((d) => d.provisional), across: Object.keys(workloads).sort() } };
 }
 
 const fmt = (k, v) => (v == null ? '?' : /Ms$/.test(k) ? `${(v / 1000).toFixed(0)}s` : /^fresh|reported/.test(k) && v >= 1000 ? `${(v / 1000).toFixed(1)}k` : Number.isInteger(v) ? String(v) : v.toFixed(1));
@@ -95,16 +103,16 @@ function print(rep, skipped) {
     const names = Object.keys(routes).sort();
     console.log(`workload ${w}`);
     const row = (label, f) => console.log(`  ${label.padEnd(20)}${names.map((n) => f(routes[n]).padEnd(26)).join('')}`);
-    console.log(`  ${''.padEnd(20)}${names.map((n) => `route ${n}`.padEnd(26)).join('')}`);
+    console.log(`  ${''.padEnd(20)}${names.map((n) => `${rep.by} ${n}`.padEnd(26)).join('')}`);
     row('runs (verified)', (g) => `${g.runs} (${g.verified})`);
     row('hidden pass rate', (g) => (g.hiddenRate == null ? '?' : `${pct(g.hiddenRate)}, ${g.hiddenAllPassed}/${g.runs} all`));
     for (const k of Object.keys(METRICS)) row(k, (g) => cell(k, g.metrics[k]));
     for (const t of TAGS) row(`tag ${t}`, (g) => `${fmt('', g.tags[t].turns.median)} turns, ${fmt('freshT', g.tags[t].fresh.median)} fresh`);
     row('out-of-scope files', (g) => g.outOfScopeFiles.join(',') || '-');
-    console.log(`  decision C vs B: ${decision.verdict}${decision.provisional ? ' (provisional: fewer than 3 runs)' : ''}${decision.reasons.length ? ` (${decision.reasons.join('; ')})` : ''}\n`);
+    console.log(`  decision ${rep.candidate} vs ${rep.baseline}: ${decision.verdict}${decision.provisional ? ' (provisional: fewer than 3 runs)' : ''}${decision.reasons.length ? ` (${decision.reasons.join('; ')})` : ''}\n`);
   }
   const d = rep.decision;
-  console.log(`E1 decision across ${d.across.join(' and ') || 'no workloads'}: ${d.verdict}${d.provisional ? ' (provisional)' : ''}`);
+  console.log(`${rep.by === 'route' ? 'E1 decision' : `decision ${rep.candidate} vs ${rep.baseline}`} across ${d.across.join(' and ') || 'no workloads'}: ${d.verdict}${d.provisional ? ' (provisional)' : ''}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -112,11 +120,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
   const file = opt('--results', path.join(ROOT, 'bench', 'results.jsonl'));
   const labelRe = opt('--label') ? new RegExp(opt('--label')) : null;
+  const cmp = opt('--compare') == null ? null : opt('--compare', '').split(',').map((x) => x.trim());
+  if (cmp && (cmp.length !== 2 || !cmp[0] || !cmp[1])) { console.error('bench-report: --compare takes <candidate>,<baseline>'); process.exit(2); }
   let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch { console.error(`bench-report: cannot read ${file}`); process.exit(2); }
   const all = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   const skipped = { legacy: all.filter((r) => !r.route || !r.workload).length, fake: argv.includes('--include-fake') ? 0 : all.filter((r) => r.route && r.workload && r.fake).length };
   const rows = all.filter((r) => r.route && r.workload && (argv.includes('--include-fake') || !r.fake) && (!labelRe || labelRe.test(r.label)));
-  const rep = report(rows);
+  const rep = report(rows, cmp && { candidate: cmp[0], baseline: cmp[1] });
   if (argv.includes('--json')) console.log(JSON.stringify({ ...rep, skipped }));
   else print(rep, skipped);
 }

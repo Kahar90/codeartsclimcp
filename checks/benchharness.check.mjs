@@ -7,6 +7,9 @@
 //      reject on a new out-of-scope file, insufficient without route C; legacy and fake rows are skipped.
 //   D. One fake-server bench run of route C on workload S: the brief gains the acceptance CHECK, the builder rule
 //      and the E2 line, the acceptance file is in the lane and the hidden suite is not, and the row is complete.
+//   E. bench-report --compare <candidate>,<baseline> groups by variant (a row without one counts as its route),
+//      applies the same rule and decision text per workload and overall; bench --variant records the name and a
+//      row without --variant records its route letter.
 import './lib/offline.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -69,6 +72,25 @@ check('15% less wall time is not enough', slow?.workloads?.S?.decision?.verdict 
 const onlyB = rep(set(better).filter((r) => r.route === 'B'));
 check('without route C the verdict is insufficient', onlyB?.decision?.verdict === 'insufficient');
 
+// E. Variant comparison on synthetic rows: two runner versions, both on route B.
+const vset = (mk) => [1, 2, 3].flatMap((i) => ['S', 'M'].flatMap((w) => [row(w, 'B', i, { variant: 'v12' }), row(w, 'B', i, { variant: 'v13', ...mk(w, i) })]));
+const vAdopt = rep(vset(better), ['--compare', 'v13,v12']);
+check('--compare v13,v12: groups by variant and adopts the faster, leaner one per workload and overall',
+  vAdopt?.by === 'variant' && vAdopt?.decision?.verdict === 'adopt' && vAdopt.workloads.S.decision.verdict === 'adopt' && vAdopt.workloads.M.routes.v13?.runs === 3 && vAdopt.workloads.M.routes.v12?.metrics?.wallMs?.median === 100000,
+  JSON.stringify({ by: vAdopt?.by, d: vAdopt?.decision, groups: vAdopt && Object.keys(vAdopt.workloads.M.routes) }));
+const vSlow = rep(vset(() => ({ wallMs: 85000, fresh: { input: 20000, output: 3000, reasoning: 6000, cacheWrite: 0, total: 29000 } })), ['--compare', 'v13,v12']);
+check('--compare uses the same thresholds: 15% less wall time is not enough', vSlow?.decision?.verdict === 'reject' && /wall time 15% less/.test(vSlow.workloads.S.decision.reasons.join()), JSON.stringify(vSlow?.workloads?.S?.decision?.reasons));
+const vMissing = rep(vset(better), ['--compare', 'v14,v12']);
+check('--compare with an unknown candidate is insufficient and names the missing variant', vMissing?.decision?.verdict === 'insufficient' && /missing variant v14/.test(vMissing.workloads.S.decision.reasons.join()), JSON.stringify(vMissing?.workloads?.S?.decision));
+const vDefault = rep(vset(better));
+check('without --compare the report still groups by route: C vs B (only route B here, so insufficient)', vDefault?.by === 'route' && vDefault?.decision?.verdict === 'insufficient' && Object.keys(vDefault.workloads.S.routes).join() === 'B' && /missing route C/.test(vDefault.workloads.S.decision.reasons.join()));
+const vFallback = rep(set(better), ['--compare', 'C,B']);
+check('rows without a variant fall back to their route letter', vFallback?.decision?.verdict === 'adopt' && vFallback.workloads.M.routes.C?.runs === 3, JSON.stringify(vFallback?.decision));
+const vText = (() => { const f = path.join(tmp, 'vtext.jsonl'); fs.writeFileSync(f, vset(better).map((x) => JSON.stringify(x)).join('\n') + '\n'); return node(['tools/bench-report.mjs', '--results', f, '--compare', 'v13,v12']).stdout; })();
+check('the printed report names the variants and the comparison', /variant v12\s+variant v13/.test(vText) && /decision v13 vs v12: adopt/.test(vText) && /^decision v13 vs v12 across M and S: adopt$/m.test(vText), vText.split('\n').filter((l) => /variant|decision/.test(l)).join(' | '));
+const vBad = node(['tools/bench-report.mjs', '--results', path.join(tmp, 'vtext.jsonl'), '--compare', 'v13']);
+check('--compare without two names is refused', vBad.status === 2 && /--compare takes/.test(vBad.stderr), vBad.stderr);
+
 // D. A route C dry run against the fake server.
 const bdir = path.join(tmp, 'bench'); const out = path.join(tmp, 'results.jsonl');
 const r = node(['tools/bench.mjs', '--label', 'hc', '--route', 'C', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--results', out], { env: { ...process.env, CA_BENCH_DIR: bdir } });
@@ -78,6 +100,11 @@ const brief = (() => { try { return fs.readFileSync(path.join(d.dir, 'tasks', 'u
 check('the fake run writes one row for route C on workload S', rows.length === 1 && d.route === 'C' && d.workload === 'S' && d.fake === true, (r.stdout + r.stderr).slice(-300));
 check('route C lists the acceptance test as a CHECK after the brief\'s own, then HANDTEST: off and the default E2 line', /CHECK: node smoke\.mjs\r?\nCHECK: node checks\/accept\.check\.mjs/.test(brief) && /^HANDTEST: off$/m.test(brief) && /COMMIT: runner\s*$/.test(brief) && !/Builder rule/.test(brief), brief.slice(-300));
 check('the acceptance file is in the lane, the hidden suite is not', !!d.dir && fs.existsSync(path.join(d.dir, 'checks', 'accept.check.mjs')) && !fs.readdirSync(d.dir, { recursive: true }).some((f) => /hidden/.test(String(f))));
+check('a run without --variant records its route letter as the variant', d.variant === 'C', d.variant);
+const out2 = path.join(tmp, 'results-variant.jsonl');
+const r2 = node(['tools/bench.mjs', '--label', 'hv', '--route', 'B', '--variant', 'v13-probe', '--workload', 'S', '--runs', '1', '--fixes', '0', '--fake', '--results', out2], { env: { ...process.env, CA_BENCH_DIR: bdir } });
+let v2 = {}; try { v2 = JSON.parse(fs.readFileSync(out2, 'utf8').trim().split('\n')[0]); } catch {}
+check('bench --variant records the name in the row', v2.variant === 'v13-probe' && v2.route === 'B', (r2.stdout + r2.stderr).slice(-300));
 check('the row carries the hidden result, scope and fix rounds', d.hidden?.total === 25 && JSON.stringify(d.outOfScope) === '["page1.html"]' && d.fixRounds === 3 && d.wallMs > 0, JSON.stringify({ h: d.hidden?.total, o: d.outOfScope, f: d.fixRounds }));
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}

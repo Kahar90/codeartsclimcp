@@ -14,6 +14,14 @@ node tools/bench-report.mjs --label '^e1-'
 
 Add `--ca <path to runner/ca.mjs>` to pin a runner, and `--e2-line "<line>"` to replace route C's E2 line (`COMMIT: runner` by default), or `--e2-line none` to run route C without E2. `--fake` runs the same plumbing against `checks/lib/fake-codearts.cjs` with no model calls. Write those rows elsewhere with `--results <file>`. bench-report skips them unless you pass `--include-fake`.
 
+To compare two runners (or two settings) on the same route, name each with `--variant` and compare them. A row without `--variant` records its route letter as the variant. `--compare` applies the same thresholds and decision text, per workload and overall:
+
+```sh
+node tools/bench.mjs --label v-M --route B --workload M --runs 3 --variant v0.12.0 --ca <0.12.0 runner>/ca.mjs
+node tools/bench.mjs --label v-M --route B --workload M --runs 3 --variant v0.13.0
+node tools/bench-report.mjs --label '^v-' --compare v0.13.0,v0.12.0
+```
+
 ## Workloads and routes
 
 | | S | M |
