@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.0 (2026-12-16)
+
+- Git results that decide a write, a check reuse, a review, an acceptance or a landing now carry their exit
+  status (`gitRun`, `parseStatus`, `parseHead` in `runner/common.mjs`; status is read NUL-delimited). An
+  unreadable status or HEAD ends the lane `unverified` (exit 4) instead of `done`, a failed `git add -A` aborts
+  the runner's fallback commit, and `ca workspace --land` stops before fetch, merge or clone removal when the
+  destination status fails. A second edit to a file that was already dirty before the lane is now seen.
+- A lead steer stays in the inbox, and the blocker it answers stays open, until the server accepts it. A failed
+  send is retried on the next tick and shows in `state.steerError`, the lane's activity and the
+  `ca status --json` row. A blocker raised during the delivery stays open.
+- A model-service retry now explains an abort only in the session and turn it came from: a reviewer's 429 retry
+  no longer turns a builder abort into a rate limit, or the reverse.
+- `events.jsonl` no longer stores `tool-request-delta` part updates (`CA_EVENTS_ALL=1` keeps them). Live
+  processing is unchanged and existing files are not rewritten.
+- Lane cost reads as fresh input, output, reasoning and cache reads next to the total: in `summary.md`,
+  `ca summary`, `tokensFresh` on `ca summary --json`, `ca status --json` and `ca wait --json` (compact too), and
+  as separate metrics on the dashboard lane view. A field an old lane never recorded shows as unknown, not 0, also for lanes the plan view reads back from
+  `lane.log`.
+- Checks run offline: `checks/lib/offline.mjs` points `MAAS_BASE_URL` and the update check at a local stub, and
+  `checks/lib/netguard.mjs` refuses and logs any non-loopback connection, which fails `npm run check`.
+  `CA_CHECK_NETWORK=1` opts out. A lane now also ignores `tasks/plan.json`.
+
 ## 0.10.1 (2026-12-16)
 
 - Lanes on the default config start again: the default MaaS builder, step-review and think-fallback model is now
