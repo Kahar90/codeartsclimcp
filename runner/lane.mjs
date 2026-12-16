@@ -13,6 +13,7 @@ import { classifyError, recordRetry, retryFor } from './errclass.mjs';
 import { runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
 import { laneModelIssue } from './modelcheck.mjs';
+import { quoteChangedFiles } from './reviewquote.mjs';
 import { classifySignal, directCheckInvocation, noteFailure, toolFailureText, toolKey, uncommittedSteps, writeFirstNudge, writeFirstText, READ_TOOLS, REPEAT_FAIL, SANDBOX_CHECK, WRITE_TOOLS } from './signals.mjs';
 import { detectSleep, isNetworkError, laneSlots, parseLimits, waitOnline } from './netwait.mjs';
 import { ensurePlan, laneAlreadyPlanned } from './plan.mjs';
@@ -1605,14 +1606,15 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       // replacement would be read as a replacement directive and corrupt or inject into the fix prompt.
       let rb = fs.readFileSync(path.join(SKILL, 'templates', 'review-fix.md'), 'utf8')
         .replaceAll('{TASK}', () => task).replaceAll('{START}', () => START).replaceAll('{FROM}', () => prev.to).replaceAll('{FINDINGS}', () => prev.text || '(no findings recorded)');
-      rb += reviewContext(prev.to, { fixRange: true });
+      rb += reviewContext(prev.to, { fixRange: true }) + quoteChangedFiles(repo, prev.to);
       if (custom) rb += `\n\nAdditional review instructions (tasks/${task}.review.md):\n${fs.readFileSync(rf, 'utf8')}`;
       return rb;
     }
     let rb = custom ? fs.readFileSync(rf, 'utf8')
       : fs.readFileSync(path.join(SKILL, 'templates', 'review.md'), 'utf8').replaceAll('{TASK}', () => task).replaceAll('{START}', () => START);
     rb += stepReviewAppendix();
-    rb += reviewContext(prev && prev.to ? prev.to : START);
+    const from = prev && prev.to ? prev.to : START;
+    rb += reviewContext(from) + quoteChangedFiles(repo, from);
     return rb;
   };
   const startFinalReview = async (prev, forceFresh) => {

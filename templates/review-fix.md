@@ -8,8 +8,9 @@ Previous review findings:
 {FINDINGS}
 
 The fix range is everything after the previous review, {FROM}..HEAD. The runner pastes its commits and diff
-below and says what it verified: do not rerun the git commands it names. Open the changed source you need:
-judge the fix against the code, not the diff alone. Never print whole files or the whole diff. This shell is sandboxed with no local network; do not
+below, quotes every file the fix changed, and says what it verified: do not rerun the git commands it names.
+A file quoted in full below is already read: do not reread it unless the quote cannot answer a specific
+question. Open any other source you need: judge the fix against the code, not the diff alone. Never print whole files or the whole diff. This shell is sandboxed with no local network; do not
 probe the environment. The runner runs every CHECK line itself: do not rerun them or read the check scripts.
 
 Within this fix's scope, cover the negative paths a reviewer looks for: invalid input and corrupted or
