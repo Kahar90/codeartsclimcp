@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.12.0 (2026-12-17)
+
+- New opt-in brief line `COMMIT: runner`: the builder never commits. When a builder turn ends with a dirty tree,
+  the runner runs that step's `CHECK` lines (a `CHECK` line belongs to the numbered step above it; the last step
+  runs them all) and, when every one passes, commits `step N: <step title>` itself, then sends the next step with
+  a note that the previous one is committed. A failing `CHECK` commits nothing and is a normal fix round. Git
+  state the runner cannot prove turns runner commits off for the rest of the lane (`runner-commit-off`
+  interruption) and the worker commits as before. `state.modes` and `state.runnerCommits` record it.
+- New opt-in brief line `HANDTEST: off`: the builder stops once every `CHECK` passes, does not hand-test, and
+  adds any extra case as a test file. Bench route C now uses both lines instead of its own brief text
+  (`--e2-line` replaces the E2 line, `--e2-line none` drops it).
+- The runner's commits (`COMMIT: runner`, the refused-commit fallback and the lane-start `.gitignore` commit) now
+  stage and commit only their own paths: a file that was dirty or staged before the lane stays out of them.
+- `state.fixes` and the summary count the fix rounds actually sent: "fix rounds 3" after 3, not 4. The bench no
+  longer caps the count.
+- A steer sent into a running turn no longer moves the turn counter, so a rate-limit abort right after a steer is
+  classed as `rate`. A prompt the server rejects no longer leaves the lane marked busy.
+- `ca workspace` reads the new lane branch's base through checked git and stops before cloning when it cannot;
+  a detached HEAD branches from its commit.
+- A speculative review's polling budget starts when its prompt is accepted: on a loaded machine a slow session
+  start no longer aborts a healthy review and replays it.
+- The E1 bench harness (`tools/bench.mjs`, `tools/lane-profile.mjs`, `tools/bench-report.mjs`, hidden suites
+  under `bench/`) is on main; see `docs/e1-method.md`.
+
+
 ## 0.11.0 (2026-12-16)
 
 - Git results that decide a write, a check reuse, a review, an acceptance or a landing now carry their exit
