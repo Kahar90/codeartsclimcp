@@ -1,0 +1,5 @@
+.codeartsdoer/
+tasks/*.lane/
+tasks/*.lane.log
+tasks/*.out
+tasks/

@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {sumTokens} from './tokens.mjs';
+assert.equal(sumTokens([{input:2}]).input,2);
+console.log('Existing counters OK');
+if(process.argv.includes('--base')) process.exit(0);
+const r=spawnSync(process.execPath,['usage.mjs'],{input:'[{"tokens":{"input":7,"steps":1}}]',encoding:'utf8'});
+assert.equal(r.status,0,'usage CLI must succeed');
+assert.equal(JSON.parse(r.stdout).input,7);
+console.log('Usage OK');
