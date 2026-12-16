@@ -96,10 +96,14 @@ export class Server {
     }
     throw new Error('codearts serve did not become healthy in 90 s');
   }
+  // Every request asks for its own connection (connection: close). With keep-alive, fetch reused an idle
+  // socket the server had already closed, and the next request failed with ECONNRESET ("fetch failed"), most
+  // often right after a runner commit had blocked the event loop for seconds in git: under load 7 of 8 runs of
+  // checks/runnercommit.check.mjs lost a lane that way. A loopback connect costs well under a millisecond.
   async api(method, p, body, timeout = 30000) {
     if (isPromptAsync(method, p) && body && typeof body === 'object') body = await this.profileBody(body);
     const r = await fetch(this.url + p, {
-      method, headers: { authorization: this.auth, ...(body ? { 'content-type': 'application/json' } : {}) },
+      method, headers: { authorization: this.auth, connection: 'close', ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeout),
     });
     const t = await r.text();

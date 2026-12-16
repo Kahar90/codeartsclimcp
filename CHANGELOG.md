@@ -23,6 +23,9 @@
   builder to pass a timeout of 600000 to the check helper and to test, install and build commands. In the
   CodeArts sandbox a Git Bash child can stall: 14 of 373 no-timeout lane calls hung to the 120 s default and none
   of 134 with a timeout, 1682 s lost over 32 bench runs, while legitimate no-timeout calls took at most 10.2 s.
+- The runner asks the lane's CodeArts server for a new connection per request. A reused keep-alive socket that
+  the server had closed failed a lane with `runner error: fetch failed` (ECONNRESET), most often after a runner
+  commit; under load 7 of 8 runs of the runner-commit check lost a lane that way, and 0 of 8 after the change.
 - `CA_BUILD_EFFORT=<level>` (unset by default) sends that reasoning effort with the build model's calls only,
   through the alias `maas/<model>-effort-<level>`. DeepSeek V4.1 Flash honours only `none`; GLM 5.3 takes
   `low`, `high` or `max`.

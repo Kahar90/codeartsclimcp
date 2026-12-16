@@ -39,7 +39,7 @@ const mock = (opts = {}) => {
       if (opts.idsBody !== undefined) return new Response(opts.idsBody);
       return new Response(JSON.stringify(opts.ids ?? DEFAULT_IDS));
     }
-    calls.requests.push({ url: u, method: o.method, body: o.body ? JSON.parse(o.body) : undefined });
+    calls.requests.push({ url: u, method: o.method, connection: o.headers?.connection, body: o.body ? JSON.parse(o.body) : undefined });
     return new Response('{}');
   };
   return calls;
@@ -58,6 +58,8 @@ try {
     check(`profile ${label}: no tool ids fetched`, calls.ids === 0, `ids ${calls.ids}`);
     check(`profile ${label}: request body sent unchanged (no tools field)`, !!sent && deepEq(sent, body) && !Object.hasOwn(sent, 'tools'));
     check(`profile ${label}: caller body not mutated`, JSON.stringify(body) === snapshot);
+    // A reused keep-alive socket the server had closed failed requests with ECONNRESET under load.
+    check(`profile ${label}: the request asks for its own connection (connection: close)`, (calls.requests[0] || {}).connection === 'close', (calls.requests[0] || {}).connection);
   }
 
   // ---- 2. core: deny every non-core id, never touch core ids, keep the other fields ----
