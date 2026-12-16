@@ -380,7 +380,8 @@ export async function runLane(repoArg, task, opts = {}) {
   const onEvent = (e) => {
     const pr = e.properties || {};
     const sid = pr.sessionID || pr.part?.sessionID || pr.info?.sessionID;
-    if (e.type !== 'server.heartbeat' && e.type !== 'message.part.delta') { try { fs.writeSync(raw, JSON.stringify({ t: now(), ...e }) + '\n'); } catch {} }
+    const dropDelta = e.type === 'message.part.updated' && pr.part?.type === 'tool-request-delta' && process.env.CA_EVENTS_ALL !== '1';
+    if (e.type !== 'server.heartbeat' && e.type !== 'message.part.delta' && !dropDelta) { try { fs.writeSync(raw, JSON.stringify({ t: now(), ...e }) + '\n'); } catch {} }
     if (e.type === 'server.heartbeat') return;
     if (sid && sess[sid]) { sx(sid).lastAct = now(); S.lastEventAt = now(); }
     switch (e.type) {
