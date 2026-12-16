@@ -89,7 +89,8 @@ summaries, not transcripts.
 - Workers run in the CodeArts sandbox, which has no local network: a check that starts a server cannot
   run in the worker's own shell. The runner gives every lane a helper the worker uses instead
   (`node tasks/<task>.lane/check.mjs <N|all>`): it runs the CHECK line outside the sandbox and prints the
-  real output. When the worker ran every CHECK line green on the final commit, the gate reuses those
+  real output of a failing line; a passing line prints one line (`check 2/3: pass (1.2 s)`, or
+  `checks: 3/3 pass (12.4 s)` for `all`). When the worker ran every CHECK line green on the final commit, the gate reuses those
   results instead of running them again. Briefs need nothing extra for this; the runner tells the worker.
 - The runner guards itself: the helper guard restores `tasks/<task>.lane/check.mjs` if the worker
   overwrites it (and tells it not to), and the orphan guard stops the lane and its own server when the

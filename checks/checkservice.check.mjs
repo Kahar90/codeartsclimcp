@@ -3,8 +3,9 @@
 // gives the worker a helper that asks the supervisor (outside the sandbox) to run a CHECK line:
 //   node tasks/<task>.lane/check.mjs <N>     run CHECK line N (1-based); `all` runs every line in order and
 //                                            stops at the first failure; no argument lists the lines
-// It prints the check output (tail) and exits with the check's exit code (2 for a bad N, 124 when the
-// runner does not answer). The first build prompt tells the worker about it. Every run is recorded in
+// A failing line prints its output (tail) and exit code; a passing line prints one line ("check 1/2: pass
+// (0.2 s)", or "checks: 2/2 pass (0.3 s)" for all). It exits with the check's exit code (2 for a bad N,
+// 124 when the runner does not answer). The first build prompt tells the worker about it. Every run is recorded in
 // state.workerChecks [{n, cmd, code, ms, head, clean}]. When the worker ran every CHECK line green on the
 // final HEAD with a clean tree, the gate reuses those results (state.gates rows carry reused: true)
 // instead of running them again; any newer commit makes the gate run them as before.
@@ -44,10 +45,10 @@ async function lane(name, script) {
     count1: read('tasks/work.lane/count1.txt').length, count2: read('tasks/work.lane/count2.txt').length, status: g('status', '--porcelain').stdout };
 }
 
-// A: worker runs check 2 too early (fails), lists checks, asks for a bad N, then finishes and runs all green
+// A: worker runs check 2 and all too early (both fail), lists checks, asks for a bad N, then finishes and runs 1 and all green
 // B: worker runs all, then commits again: the gate must run the checks itself
 const [rA, rB] = await pool(4, [
-  () => lane('svc', ['commit:1+run:2+run:+run:9+commit:2+run:all+ok']),
+  () => lane('svc', ['commit:1+run:2+run:all+run:+run:9+commit:2+run:1+run:all+ok']),
   () => lane('stale', ['commit:1+commit:2+run:all+commit:3+ok']),
 ]);
 const r = rA;
@@ -60,11 +61,15 @@ const list = r.runs.find((x) => x.arg === '');
 check('no argument lists the CHECK lines with their numbers (exit 0)', list && list.code === 0 && /1[.):]/.test(list.out) && /count1/.test(list.out) && /count2/.test(list.out), JSON.stringify(list).slice(0, 300));
 const bad = r.runs.find((x) => x.arg === '9');
 check('a CHECK number that does not exist exits 2 with a message', bad && bad.code === 2 && /no CHECK|1 to 2|out of range/i.test(bad.out), JSON.stringify(bad));
-const all = r.runs.find((x) => x.arg === 'all');
-check('run all after both commits: exit 0, the loopback check ran outside the sandbox and printed "got pong"', all && all.code === 0 && /got pong/.test(all.out) && /page2 ok/.test(all.out), JSON.stringify(all).slice(0, 300));
+const all = r.runs.find((x) => x.arg === 'all' && x.code === 0);
+check('run all after both commits: exit 0 (the loopback check ran outside the sandbox) and one line "checks: 2/2 pass (N s)"', all && all.code === 0 && /^checks: 2\/2 pass \(\d+\.\d s\)$/.test(all.out.trim()) && !/got pong/.test(all.out), JSON.stringify(all).slice(0, 300));
+const one = r.runs.find((x) => x.arg === '1');
+check('run 1 green: one line "check 1/2: pass (N s)" without the check output', one && one.code === 0 && /^check 1\/2: pass \(\d+\.\d s\)$/.test(one.out.trim()), JSON.stringify(one).slice(0, 300));
+const allRed = r.runs.find((x) => x.arg === 'all' && x.code !== 0);
+check('run all with check 2 red: check 1 is one pass line, check 2 keeps its full output and exit code', allRed && allRed.code === 3 && /^check 1\/2: pass \(\d+\.\d s\)$/m.test(allRed.out) && /== check 2: .*\n[\s\S]*boom: page2 missing/.test(allRed.out) && !/got pong/.test(allRed.out), JSON.stringify(allRed).slice(0, 300));
 const wc = r.st?.workerChecks || [];
 check('state.workerChecks records every run with n, cmd, code, ms, head and clean', wc.length >= 4 && wc.every((x) => Number.isFinite(x.n) && typeof x.cmd === 'string' && Number.isFinite(x.code) && Number.isFinite(x.ms) && x.head && typeof x.clean === 'boolean'), JSON.stringify(wc).slice(0, 300));
-check('the gate reused the green results on the same HEAD (reused: true, no rerun)', (r.st?.gates || []).filter((x) => x.gate !== 'git clean').every((x) => x.ok && x.reused === true) && r.count1 === 1 && r.count2 === 2,
+check('the gate reused the green results on the same HEAD (reused: true, no rerun)', (r.st?.gates || []).filter((x) => x.gate !== 'git clean').every((x) => x.ok && x.reused === true) && r.count1 === 2 && r.count2 === 3,
   `count1 ${r.count1} count2 ${r.count2} gates ${JSON.stringify((r.st?.gates || []).map((x) => [x.gate.slice(0, 20), x.ok, x.reused]))}`);
 check('the request and result files leave the work tree clean', !/tasks\/work\.lane/.test(r.status) && !/check/.test(r.status), r.status);
 

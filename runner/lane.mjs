@@ -130,7 +130,7 @@ export async function runLane(repoArg, task, opts = {}) {
       '}',
       "const out = String(res.out || '').replace(/\\s+$/, '');",
       'if (out) console.log(out);',
-      "console.log('exit ' + res.code);",
+      "if (res.code !== 0) console.log('exit ' + res.code);",
       'try { fs.rmSync(reqFile, { force: true }); } catch {}',
       'try { fs.rmSync(resFile, { force: true }); } catch {}',
       'process.exit(res.code);',
@@ -1242,7 +1242,13 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       return;
     }
     const code = lines.length ? lines[lines.length - 1].code : 2;
-    const out = lines.map((x) => `== check ${x.n}: ${x.cmd}\n` + String(x.out || '').replace(/\s+$/, '').split(/\r?\n/).slice(-60).join('\n')).join('\n');
+    // A green line prints one line, not its output: the builder only needs to know it passed, and the
+    // output of passing checks was about 5k of a 142k M lane (step 4e). A failing line keeps its tail.
+    const secs = (ms) => `${((ms || 0) / 1000).toFixed(1)} s`;
+    const out = arg === 'all' && code === 0
+      ? `checks: ${lines.length}/${checks.length} pass (${secs(lines.reduce((t, x) => t + (x.ms || 0), 0))})`
+      : lines.map((x) => (x.code === 0 ? `check ${x.n}/${checks.length}: pass (${secs(x.ms)})`
+        : `== check ${x.n}: ${x.cmd}\n` + String(x.out || '').replace(/\s+$/, '').split(/\r?\n/).slice(-60).join('\n'))).join('\n');
     writeCheckResult(req.id, { id: req.id, code, out, at: now() });
   };
   async function gitCleanGate() {
