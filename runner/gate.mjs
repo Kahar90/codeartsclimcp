@@ -22,3 +22,24 @@ export async function runOrdered(items, worker, { concurrency = 1, stopOn = null
   }
   return results;
 }
+
+// One measurement serves consecutive cached hits; invalidate before a real check so the next hit
+// rescans. A null measurement fails closed.
+export function fingerprintReuse(measure) {
+  let value; let valid = false;
+  return {
+    reuse(expected) {
+      if (!valid) { value = measure(); valid = true; }
+      return typeof value === 'string' && value !== '' && value === expected;
+    },
+    invalidate() { valid = false; },
+  };
+}
+
+// Parallel reuse is all-or-nothing: validate every cached line with one measurement before any check
+// runs. A missing or stale entry returns false so every line runs instead of racing a mutation.
+export function allReusable(fps, measure) {
+  if (!Array.isArray(fps) || !fps.length || !fps.every((fp) => typeof fp === 'string' && fp)) return false;
+  const value = measure();
+  return typeof value === 'string' && value !== '' && fps.every((fp) => fp === value);
+}

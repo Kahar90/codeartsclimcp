@@ -8,7 +8,7 @@ import { authProblem } from './authsignal.mjs';
 import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, dashUrl, die, dur, ensureDash, git, health, hhmmss, killTree, laneId, lanes, now, oneLine, readJSON, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
-import { runOrdered } from './gate.mjs';
+import { allReusable, fingerprintReuse, runOrdered } from './gate.mjs';
 import { canTransition, decideEnd, finishState } from './lanestate.mjs';
 import { classifySignal, directCheckInvocation, noteFailure, toolFailureText, toolKey, uncommittedSteps, writeFirstNudge, writeFirstText, READ_TOOLS, REPEAT_FAIL, SANDBOX_CHECK, WRITE_TOOLS } from './signals.mjs';
 import { detectSleep, isNetworkError, laneSlots, parseLimits, waitOnline } from './netwait.mjs';
@@ -1019,24 +1019,16 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     ch.on('close', (code) => { clearTimeout(timer); res({ code: code ?? 1, out, ms: now() - t0 }); });
     ch.on('error', (e) => { clearTimeout(timer); res({ code: 127, out: String(e), ms: now() - t0 }); });
   });
-  // Fingerprint the exact content under test: every tracked file plus every nonignored untracked file,
-  // by path and bytes. A commit that leaves the working tree byte-identical does not change it, so a
-  // check run before that commit stays valid; any content change (or a check that writes the tree)
-  // changes it and disables the reuse.
+  // Fingerprint every tracked and nonignored untracked path by bytes. Any git, stat or read error
+  // returns null so nothing is reused (fail closed).
   const contentFingerprint = () => {
     const h = crypto.createHash('sha256');
-    // NUL-delimited output, so a path with a space or a non-ASCII name is the raw bytes git has, not
-    // the quoted escape form the newline output would give. Any git, stat or read error means the
-    // fingerprint cannot vouch for the tree: return null so nothing is reused (fail closed).
-    const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: repo, encoding: 'buffer', windowsHide: true });
-    const others = spawnSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: repo, encoding: 'buffer', windowsHide: true });
-    if (tracked.status !== 0 || others.status !== 0) return null;
+    // One NUL-delimited call for both tracked and nonignored untracked paths.
+    const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: repo, encoding: 'buffer', windowsHide: true });
+    if (listed.status !== 0) return null;
     const list = new Set();
-    for (const buf of [tracked.stdout, others.stdout]) for (const f of String(buf || '').split('\0')) if (f) list.add(f);
-    // A submodule is a directory in the working tree but a committed gitlink in the index: lstat alone
-    // would hash it as an opaque directory, so an in-submodule change (a moved HEAD the worker commits
-    // as a new gitlink) would leave the fingerprint unchanged and wrongly reuse a stale green check.
-    // Read the recorded gitlink commits from the index and hash the one this path points at.
+    for (const f of String(listed.stdout || '').split('\0')) if (f) list.add(f);
+    // Submodules are directories in the tree but gitlinks in the index; hash the recorded commit.
     let gitlinks = null;
     const gitlinkSha = (f) => {
       if (!gitlinks) {
@@ -1075,20 +1067,18 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // Run one CHECK request from the worker's helper: same shell, env and timeout as the gates. Every
   // line run is recorded in S.workerChecks, and the result file is written atomically (tmp + rename).
   const writeCheckResult = (rid, obj) => writeAtomic(path.join(reqDir, `${rid}.result.json`), JSON.stringify(obj));
-  // Bounded in-memory cache of green check-service runs, keyed by line, command and content
-  // fingerprint: repeating the same helper for the same content answers from here instead of running
-  // the check again. Failures and mutated runs are never cached, and the cache holds only the output.
+  // Bounded in-memory cache of green check-service runs by line, command and fingerprint.
   const checkCache = [];
   const handleCheckRequest = async (req) => {
     const head = git(repo, 'rev-parse', 'HEAD');
     const clean = dirty().length === 0;
     const arg = String(req.arg || '').trim();
+    // Reuse one measurement across lines in this request; a mutation feeds the next line its new value.
+    let cachedFp; let fpKnown = false;
+    const currentFp = () => { if (!fpKnown) { cachedFp = contentFingerprint(); fpKnown = true; } return cachedFp; };
+    const keepFp = (value) => { if (typeof value === 'string' && value) { cachedFp = value; fpKnown = true; } else { cachedFp = undefined; fpKnown = false; } };
     const runLine = async (n, cmd) => {
-      const fpBefore = contentFingerprint();
-      // Reuse the most recent green run of this exact line when the tested content and the command are
-      // unchanged: the worker can run the same helper twice (a permission prompt, a retry) and should
-      // not pay for the check twice. A missing fingerprint, changed content or a failed run is never
-      // reused.
+      const fpBefore = currentFp();
       let hit = null;
       if (fpBefore) for (let i = checkCache.length - 1; i >= 0; i--) { const e = checkCache[i]; if (e.n === n && e.cmd === cmd && e.fp === fpBefore) { hit = e; break; } }
       if (hit) {
@@ -1098,12 +1088,11 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       }
       L(`  > check service: ${n} ${cmd}`);
       const t0 = now(); const r = await runCheck(cmd);
-      // A check that mutated the tree cannot vouch for the content the gate will see: record no
-      // fingerprint so the run is never reused.
-      const fp = contentFingerprint() === fpBefore ? fpBefore : null;
+      const fpAfter = contentFingerprint();
+      const fp = fpAfter && fpAfter === fpBefore ? fpBefore : null;
+      keepFp(fpAfter);
       L(`  < check service: exit ${r.code} (${dur(now() - t0)})`);
       S.workerChecks.push({ n, cmd, code: r.code, ms: r.ms, at: now(), head, clean, fp }); save(true);
-      // Cache only green runs with a valid fingerprint, bounded in memory: no secrets, no extra logs.
       if (fp && r.code === 0) { checkCache.push({ n, cmd, fp, code: r.code, ms: r.ms, out: r.out }); while (checkCache.length > 64) checkCache.shift(); }
       return { n, cmd, code: r.code, ms: r.ms, out: r.out };
     };
@@ -1174,16 +1163,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   }
   // The final review starts right after the git clean gate and runs while these CHECK lines run.
   async function runChecks() {
-    // Reuse the worker's own green runs independently per line when the exact tested content is
-    // unchanged for that line. A commit that leaves the working tree byte-identical must not force the
-    // gate to run the same checks again, and a stale, missing or failed line must not force the gate to
-    // rerun the lines that are already green. The fingerprint covers tracked and nonignored untracked
-    // content and the check command, so a run that mutated the tree, failed, or a command that changed
-    // is never reused.
-    // For each line, the latest recorded worker run of that exact line and command. Reuse needs that
-    // run to be green with a stable, non-null fingerprint; a missing run, a non-zero exit or a null
-    // fingerprint falls through to a real run so no failing result is ever lost.
+    // Latest recorded worker run of each exact line and command; only green runs with a fingerprint
+    // are reusable, so a missing, failed or mutated line falls through to a real run.
     const latest = checks.map((c, i) => { let e = null; for (const x of S.workerChecks) if (x.n === i + 1 && x.cmd === c) e = x; return e; });
+    const reusable = latest.map((e) => (e && e.code === 0 && typeof e.fp === 'string' && e.fp ? e : null));
     // Bounded opt-in parallelism: one at a time by default (checks may depend on order), more with a
     // `CHECK_PARALLEL: N` brief line or the CHECK_PARALLEL env var (the env wins, so a lead can force
     // it). Capped at 8 so a typo cannot spawn a check storm; results come back in CHECK order either way.
@@ -1195,16 +1178,17 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     const want = envParallel !== null ? envParallel : (briefParallel || 1);
     const width = Math.max(1, Math.min(want, 8, checks.length || 1));
     if (width > 1) L(`== gate checks: ${checks.length} lines, up to ${width} in parallel`);
+    // Sequential reuse shares one fingerprint across consecutive hits and invalidates before any real
+    // check. Parallel reuse is all-or-nothing with no check running, so no mutation can race a hit.
+    const parallelReuse = width > 1 && allReusable(reusable.map((e) => (e ? e.fp : null)), contentFingerprint);
+    const seqReuse = width <= 1 ? fingerprintReuse(contentFingerprint) : null;
     const results = await runOrdered(checks, async (c, i) => {
-      // Reuse only when this line's own latest run is green and the content under test right now is
-      // byte-identical to what that run fingerprinted. Recomputing the fingerprint here means a run is
-      // never reused after an earlier check changed the tree, so a reused gate always vouches for the
-      // exact content the gate is about to accept.
-      const e = latest[i];
-      if (e && e.code === 0 && e.fp && contentFingerprint() === e.fp) {
+      const e = reusable[i];
+      if (e && (width > 1 ? parallelReuse : seqReuse.reuse(e.fp))) {
         L(`== gate check reused (worker ran it green on identical content)`);
         return { cmd: c, code: 0, out: e.out || '', ms: e.ms, kind: 'pass', reused: true };
       }
+      if (seqReuse) seqReuse.invalidate();
       phase('gate', `running check: ${oneLine(c, 80)}`); L(`== gate check: ${c}`);
       let r = await runCheck(c);
       let kind = classifyCheck({ code: r.code, out: r.out });

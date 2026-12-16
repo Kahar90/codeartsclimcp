@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { run, pool } from './lib/pool.mjs';
+import { allReusable, fingerprintReuse } from '../runner/gate.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ca-partial-')));
 const reg = path.join(tmp, 'registry');
@@ -42,6 +43,19 @@ async function lane(name, script, lines) {
 
 let fails = 0;
 try {
+  // G1/G2: fingerprint reuse shares one scan across consecutive hits, invalidates before a real check
+  // so a mutation is seen, and refuses partial or stale parallel reuse without scanning a missing set.
+  let scans = 0; let tree = 'a';
+  const reuse = fingerprintReuse(() => { scans++; return tree; });
+  check('G1 consecutive cached hits share one content scan', reuse.reuse('a') && reuse.reuse('a') && scans === 1, `scans ${scans}`);
+  tree = 'b'; reuse.invalidate();
+  check('G1 invalidation rescans and a mutation rejects the stale hit', !reuse.reuse('a') && scans === 2 && reuse.reuse('b') && scans === 2, `scans ${scans}`);
+  const unreadable = fingerprintReuse(() => null);
+  check('G1 an unreadable tree fails closed', !unreadable.reuse('a') && !unreadable.reuse(''), '');
+  let pscans = 0; const measure = () => { pscans++; return 'ok'; };
+  check('G2 parallel reuse validates every hit with one scan', allReusable(['ok', 'ok'], measure) && pscans === 1, `scans ${pscans}`);
+  check('G2 parallel reuse refuses stale or missing sets (fail closed)', !allReusable(['ok', 'other'], measure) && !allReusable(['ok', null], measure) && pscans === 2, `scans ${pscans}`);
+
   // S1: check 1 already passed on the current content, check 2 has no cached result. Check 1 is reused;
   // only the missing check 2 runs. (The lead's regression: all-or-nothing reuse reran both.)
   // S2: the worker ran check 1, then committed again, then ran check 2. The later commit left check 1's
