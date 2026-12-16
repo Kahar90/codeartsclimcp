@@ -1,0 +1,4 @@
+You are working in this git repo. Do not ask questions. Commit after each step.
+1. Add a CLI in usage.mjs to summarize a JSON array of lane states from stdin. By default sum each lane's tokens. With --role build|review|other use only tokensBy[role]. Skip null lanes and missing token blocks. Output one JSON line with input, output, reasoning, cacheRead, cacheWrite and steps, treating missing counters as zero. No combined total. A malformed document, non-array or invalid arguments must exit 2 with a concise stderr message and empty stdout. Do not echo input. Keep tokens.mjs unchanged. Only add usage.mjs. Run node smoke.mjs, then commit as "step 1: add usage report".
+Safety rules (hard): Never kill processes you did not start. Never change file permissions or ownership. Do not start browsers. If git commit fails, stop and report the error. Only touch usage.mjs. Numbers only, never print private text.
+CHECK: node smoke.mjs

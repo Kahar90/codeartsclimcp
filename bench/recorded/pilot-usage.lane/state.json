@@ -1,0 +1,40 @@
+{
+  "id": "meter--usage",
+  "result": "done",
+  "verdict": "ready",
+  "buildSession": "ses_d80fabdc9ffekU31MK51ImLeO0",
+  "reviewSession": null,
+  "checks": [
+    "node smoke.mjs"
+  ],
+  "tokens": {
+    "input": 57951,
+    "output": 5452,
+    "reasoning": 25612,
+    "cacheRead": 490176,
+    "steps": 20
+  },
+  "tokensBy": {
+    "build": {
+      "input": 37360,
+      "output": 5171,
+      "reasoning": 11858,
+      "cacheRead": 473728,
+      "steps": 18
+    },
+    "review": {
+      "input": 20591,
+      "output": 281,
+      "reasoning": 13754,
+      "cacheRead": 16448,
+      "steps": 2
+    },
+    "other": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cacheRead": 0,
+      "steps": 0
+    }
+  }
+}
