@@ -71,7 +71,7 @@ async function lane(name, brief, script, env = {}, extra = {}) {
   const gates = (st?.gates || []).filter((x) => x.gate !== 'git clean');
   return { repo, code: r.status, out: (r.stdout || '') + (r.stderr || ''), st, gates,
     count1: read('tasks/work.lane/count1.txt').length, count2: read('tasks/work.lane/count2.txt').length,
-    prompts: jsonl(path.join(repo, 'fake-prompts.log')), aborts: read('fake-aborts.log'), status: g('status', '--porcelain').stdout };
+    prompts: jsonl(path.join(repo, 'fake-prompts.log')), aborts: read('fake-aborts.log'), status: g('status', '--porcelain').stdout, head: g('rev-parse', 'HEAD').stdout.trim() };
 }
 const span = (gates) => Math.max(...gates.map((g) => g.at + (g.ms || 0))) - Math.min(...gates.map((g) => g.at));
 // Sequential: each gate starts after the previous one ended (no overlap), whatever the machine load.
@@ -179,6 +179,9 @@ check('H the review prompt carries the brief, the commits, the diff stat and the
   htext.includes('step 1: thing 1') && htext.includes('Diff stat (') && htext.includes('Diff (') && htext.includes('page1.html') &&
   !htext.includes('not inlined here'),
   htext.slice(0, 300));
+check('H the review prompt says the tree was verified clean at HEAD, what is included, and which git commands to skip',
+  new RegExp(`The runner verified the work tree is clean at HEAD ${h.head} and included the commit log, the diff stat, the full diff below: do not run git status, git log, git diff yourself\\.`).test(htext),
+  htext.slice(htext.indexOf('Prepared context'), htext.indexOf('Prepared context') + 400));
 
 // I: a large change falls back to the diff stat and an explicit pointer, and the review still runs.
 const itext = (i.prompts || []).filter((p) => p.agent === 'plan').map((p) => p.text).join('\n\n');
@@ -186,6 +189,9 @@ check('I the large diff falls back to the diff stat and a read-it-yourself point
   i.code === 0 && itext.includes('Diff stat (') && itext.includes('big.txt') && itext.includes('not inlined here') &&
   itext.includes('git diff ') && !itext.includes('LARGE_LINE_'),
   itext.slice(0, 300));
+check('I with the diff not inlined, the reviewer is not told to skip git diff',
+  /do not run git status, git log yourself\./.test(itext) && !/do not run[^.]*git diff/.test(itext),
+  itext.slice(itext.indexOf('Prepared context'), itext.indexOf('Prepared context') + 400));
 check('I the review still runs and keeps its gate',
   i.st?.result === 'done' && i.st?.verdict === 'ready' && (i.st?.reviewRounds || []).length === 1,
   `${i.st?.result} ${i.st?.verdict} rounds ${(i.st?.reviewRounds || []).length}`);

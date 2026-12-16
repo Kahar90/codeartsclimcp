@@ -1503,7 +1503,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // itself. Every git read is bounded and fail-closed: a command that fails, overflows its buffer or a
   // change too large to inline becomes an explicit "read it yourself" pointer, never a silent empty
   // result that could read as "no changes". This is a starting point: the reviewer still reads the full
-  // spec and whatever source it needs.
+  // spec and whatever source it needs. What the runner verified and included it names, and tells the
+  // reviewer not to rerun those git commands: in the sandbox a reviewer's `git status` has hit the 120 s
+  // shell timeout twice on one bench run.
   const reviewContext = (from) => {
     const MAX_BRIEF = 8000, MAX_LOG = 6000, MAX_STAT = 6000, MAX_DIFF = 16000;
     // Bounded git read: a non-zero exit or an output over maxBuffer returns ok:false so the caller can
@@ -1525,15 +1527,30 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       return `${label}:\n\`\`\`\n${t.length > max ? t.slice(0, max) + `\n[truncated at ${max} chars: read the rest with ${hint}]` : t}\n\`\`\``;
     };
     const parts = [`Task brief (tasks/${task}.md):\n\`\`\`\n${briefText}\n\`\`\``];
-    parts.push(box(`Commits (${from}..HEAD)`, capture(['log', '--oneline', `${from}..HEAD`], MAX_LOG + 4096), MAX_LOG, '(none)', `git log --oneline ${from}..HEAD`));
-    parts.push(box(`Diff stat (${from}..HEAD)`, capture(['diff', '--stat', from, 'HEAD'], MAX_STAT + 4096), MAX_STAT, '(no changes)', `git diff --stat ${from} HEAD`));
+    const logC = capture(['log', '--oneline', `${from}..HEAD`], MAX_LOG + 4096);
+    const statC = capture(['diff', '--stat', from, 'HEAD'], MAX_STAT + 4096);
+    parts.push(box(`Commits (${from}..HEAD)`, logC, MAX_LOG, '(none)', `git log --oneline ${from}..HEAD`));
+    parts.push(box(`Diff stat (${from}..HEAD)`, statC, MAX_STAT, '(no changes)', `git diff --stat ${from} HEAD`));
     // The raw diff inlines only while it fits the buffer and is small enough; a failure, an overflow or
     // a huge change all become the same explicit pointer, so a large change is never a silent empty diff.
     const diffC = capture(['diff', from, 'HEAD'], MAX_DIFF + 1);
+    const diffWhole = diffC.ok && diffC.text.length <= MAX_DIFF;
     if (diffC.ok && !diffC.text.trim()) parts.push(`Diff (${from}..HEAD): no changes.`);
-    else if (diffC.ok && diffC.text.length <= MAX_DIFF) parts.push(`Diff (${from}..HEAD):\n\`\`\`\n${diffC.text.trim()}\n\`\`\``);
+    else if (diffWhole) parts.push(`Diff (${from}..HEAD):\n\`\`\`\n${diffC.text.trim()}\n\`\`\``);
     else parts.push(`Diff (${from}..HEAD): not inlined here (unavailable or too large to paste). Read the full change with \`git diff ${from} HEAD\` and open the changed source.`);
-    return `\n\nPrepared context from the runner (a starting point; still open the source you need and judge every requirement yourself):\n\n${parts.join('\n\n')}`;
+    // Only what holds right now is claimed: the tree clean at this HEAD, and each git read included whole.
+    const head = parseHead(gitRun(repo, 'rev-parse', 'HEAD'));
+    const dr = readDirty();
+    const clean = !!head && Array.isArray(dr.paths) && !dr.paths.length;
+    const whole = (c, max) => c.ok && c.text.trim().length <= max;
+    const done = [], skip = [];
+    if (clean) { done.push(`verified the work tree is clean at HEAD ${head}`); skip.push('git status'); }
+    const inc = [whole(logC, MAX_LOG) && 'the commit log', whole(statC, MAX_STAT) && 'the diff stat', diffWhole && 'the full diff'].filter(Boolean);
+    if (inc.length) done.push(`included ${inc.join(', ')} below`);
+    if (whole(logC, MAX_LOG)) skip.push('git log');
+    if (diffWhole && whole(statC, MAX_STAT)) skip.push('git diff');
+    const verified = done.length ? `The runner ${done.join(' and ')}${skip.length ? `: do not run ${skip.join(', ')} yourself` : ''}.\n\n` : '';
+    return `\n\nPrepared context from the runner (a starting point; still open the source you need and judge every requirement yourself):\n\n${verified}${parts.join('\n\n')}`;
   };
   // One builder for the final review prompt, so the normal and the speculative review send the exact
   // same text: the template (or tasks/<task>.review.md), the step-review appendix, the prepared
