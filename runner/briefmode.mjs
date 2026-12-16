@@ -5,6 +5,9 @@
 //                    "step N: <step title>" itself, then sends the next step.
 //   HANDTEST: off    the builder stops once every CHECK passes, never hand-tests, and adds any extra
 //                    case as a test file.
+//   HANDTEST: batch  no ad hoc hand-testing while building; once every CHECK passes the builder writes
+//                    one throwaway script for the edge cases the brief's rules imply, runs it once,
+//                    fixes what fails and deletes it. Both HANDTEST modes need a CHECK line.
 import { oneLine } from './common.mjs';
 
 const CHECK_RE = /^\s*(?:[-*]\s*)?CHECK:\s*`?(.+?)`?\s*$/;
@@ -13,7 +16,7 @@ const STEP_RE = /^\s*(\d+)\.\s+(.+)$/;
 export function briefModes(brief) {
   const commit = (String(brief).match(/^\s*COMMIT:\s*(\S+)/m) || [])[1]?.toLowerCase() || 'worker';
   const handtest = (String(brief).match(/^\s*HANDTEST:\s*(\S+)/m) || [])[1]?.toLowerCase() || 'on';
-  return { runnerCommit: commit === 'runner', commit, handTestOff: handtest === 'off', handtest };
+  return { runnerCommit: commit === 'runner', commit, handtest };
 }
 
 // CHECK line indices (into the brief's CHECK list, in brief order) per numbered step: a CHECK line
@@ -65,6 +68,17 @@ const runnerFolder = (task) => `tasks/${task}.lane/ is the runner's folder (its 
 
 const handRule = (runnerCommit, perStep) => `${runnerCommit ? (perStep ? 'When this step is done and its CHECK lines pass, end your turn.' : 'Once every CHECK line passes, stop and end your turn.') : 'Once every CHECK line passes, stop after the commit.'} Do not hand-test (no ad hoc node -e, curl, REPL or throwaway script runs to try the code). If you want an extra case, add it as a test file and run it through a CHECK line or the test file itself.`;
 
+// HANDTEST: batch. Step 4e saw HANDTEST: off miss an invalid-argument variant the brief implied but did
+// not spell out, which base hand-testing caught in about 17 ad hoc turns. One script keeps the coverage
+// in one or two turns. The wording stays generic: it names kinds of cases, never a workload's.
+const batchRule = (runnerCommit) => `Do not hand-test while you build (no ad hoc node -e, curl, REPL or script runs between edits). Once every CHECK line passes, hand-test once, in one batch: write ONE throwaway script that exercises the edge cases the brief's rules imply. For each rule about invalid input or errors, cover the stated case and its natural variants: a value missing, repeated, conflicting with another, or malformed; empty input; values at and just past each boundary; and every error path, each checked against the exit code, status or message the brief requires. Run the script once, fix what fails, delete the script (never ${runnerCommit ? 'leave it in the tree' : 'commit it'}), make sure every CHECK line still passes, then ${runnerCommit ? 'end your turn' : 'commit any fix and stop'}.`;
+const batchWait = 'Do not hand-test this step: one batch hand-test comes after the last step, once every CHECK line passes.';
+const handtestRule = ({ handtest, runnerCommit, perStep, isLast }) => {
+  if (handtest === 'off') return handRule(runnerCommit, perStep);
+  if (handtest === 'batch') return perStep && !isLast ? batchWait : batchRule(runnerCommit);
+  return '';
+};
+
 // Appended to the first build prompt (and to a resumed lane's first prompt).
 export function builderRules({ task, runnerCommit, handtest = 'on', step, stepList = [], stepChecks = () => [], checkCount = 0 }) {
   const stepCount = stepList.length;
@@ -79,14 +93,15 @@ export function builderRules({ task, runnerCommit, handtest = 'on', step, stepLi
         ? ` Do one numbered step per turn: do step ${step.n} now, then end your turn. The runner then runs that step's CHECK lines, commits it as "step ${step.n}: <title>" when they pass, and sends you the next step. ${stepGate({ step, lines: stepChecks(step.n), lastStep })}`
         : ` Do the work, then end your turn. The runner then runs the CHECK lines and commits when they pass.`));
   }
-  if (handtest === 'off') out.push(handRule(runnerCommit, perStep));
+  const hand = handtestRule({ handtest, runnerCommit, perStep, isLast: !!step && step.n === lastStep });
+  if (hand) out.push(hand);
   return `\n\n${out.join('\n')}`;
 }
 
 export const stepSubject = (step) => `step ${step.n}: ${oneLine(step.text, 120)}`;
 
 export function nextStepPrompt({ subject, next, lines = [], lastStep, handtest = 'on' }) {
-  return `The runner committed the previous step as "${subject}". Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass. ${stepGate({ step: next, lines, lastStep })}${handtest === 'off' ? ' ' + handRule(true, true) : ''}`;
+  return `The runner committed the previous step as "${subject}". Now do step ${next.n}: ${next.text}\nDo not commit; end your turn when step ${next.n} is done, and the runner commits it once its CHECK lines pass. ${stepGate({ step: next, lines, lastStep })}${handtest === 'on' ? '' : ' ' + handtestRule({ handtest, runnerCommit: true, perStep: true, isLast: next.n === lastStep })}`;
 }
 
 // The ending of every runner message that asks the builder for more work: "commit" in the default

@@ -29,7 +29,10 @@ default, because checks may depend on order; capped at 8). The CHECK_PARALLEL en
 Optional: `COMMIT: runner` on its own line makes the runner commit each step once its CHECK lines pass
 (the builder never commits; a CHECK line belongs to the step above it, the last step runs them all).
 `HANDTEST: off` tells the builder to stop once every CHECK passes, not to hand-test, and to add any extra
-case as a test file. Both are off by default; see docs/reference.md.
+case as a test file. `HANDTEST: batch` keeps one hand-test: once every CHECK passes, the builder writes one
+throwaway script for the edge cases the rules imply (invalid input and its variants, empty input,
+boundaries, error paths), runs it once, fixes what fails and deletes it. All are off by default; see
+docs/reference.md.
 Constraints: no em dashes anywhere. Only touch <files>. Numbers only, never print private data.
 
 Final reply: the steps with their commit hashes, and anything skipped.

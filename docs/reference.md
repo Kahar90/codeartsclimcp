@@ -110,6 +110,12 @@ worker commits each step and may test by hand.
 - `HANDTEST: off`: the builder rule "once every `CHECK` line passes, stop; do not hand-test; add any extra
   case you want as a test file". It needs at least one `CHECK` line and is ignored without one. Without
   `COMMIT: runner` the rule says to stop after the worker's commit.
+- `HANDTEST: batch`: no ad hoc hand-testing while building; once every `CHECK` line passes, the builder
+  writes ONE throwaway script that exercises the edge cases the brief's rules imply (each invalid-input or
+  error rule and its variants: a value missing, repeated, conflicting or malformed, empty input,
+  boundaries, error paths), runs it once, fixes what fails, deletes it and ends. Under `COMMIT: runner`
+  with several steps, only the last step's prompt carries it. Like `off`, it needs a `CHECK` line. Any
+  other `HANDTEST:` value warns and leaves hand-testing on.
 
 `state.modes` records both (`{ commit, handTest, runnerCommitOff? }`) and `state.runnerCommits` lists
 each runner commit with the number of `CHECK` lines it ran.

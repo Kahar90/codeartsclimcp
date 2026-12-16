@@ -75,14 +75,16 @@ export async function runLane(repoArg, task, opts = {}) {
   const checks = [...brief.matchAll(/^\s*(?:[-*]\s*)?CHECK:\s*`?(.+?)`?\s*$/gm)].map((m) => m[1]);
   const stepList = [...brief.matchAll(/^\s*(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: Number(m[1]), text: oneLine(m[2], 220) }));
   const stepCount = stepList.length;
-  // Opt-in brief lines (runner/briefmode.mjs): COMMIT: runner and HANDTEST: off. RUNNER_COMMIT turns
+  // Opt-in brief lines (runner/briefmode.mjs): COMMIT: runner and HANDTEST: off|batch. RUNNER_COMMIT turns
   // off for the rest of the lane when a runner commit cannot be proven safe (the worker commits again).
   const MODES = briefModes(brief);
   let RUNNER_COMMIT = MODES.runnerCommit;
-  const HANDTEST_OFF = MODES.handTestOff && checks.length > 0;
+  const HANDTEST_MODES = ['off', 'batch'];
+  const HANDTEST = HANDTEST_MODES.includes(MODES.handtest) && checks.length > 0 ? MODES.handtest : 'on';
   const stepChecks = checksByStep(brief, stepList);
   if (MODES.commit !== 'worker' && MODES.commit !== 'runner') say(`brief warning: COMMIT: ${MODES.commit} is not runner or worker; the worker commits`);
-  if (MODES.handTestOff && !checks.length) say('brief warning: HANDTEST: off needs at least one CHECK line; ignored');
+  if (HANDTEST_MODES.includes(MODES.handtest) && !checks.length) say(`brief warning: HANDTEST: ${MODES.handtest} needs at least one CHECK line; ignored`);
+  if (MODES.handtest !== 'on' && !HANDTEST_MODES.includes(MODES.handtest)) say(`brief warning: HANDTEST: ${MODES.handtest} is not off or batch; hand-testing stays on`);
   // Warn (never block) about a brief that protects a file it also changes or runs a missing CHECK file.
   const briefWarnings = briefWarningsFor(repo, task) || [];
   for (const t of briefWarningLines(briefWarnings)) say(`brief warning: ${t}`);
@@ -1973,9 +1975,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     // The initial build prompt carries a small bounded packet of the source files the brief names, so the
     // worker starts from complete quoted context instead of spending turns rediscovering it. Sent once,
     // here only: every continuation (contBrief, resumeMsg, review fix rounds) keeps the plain brief.
-    if (RUNNER_COMMIT || HANDTEST_OFF) L(`== brief modes: commit ${RUNNER_COMMIT ? 'runner' : 'worker'}, hand-testing ${HANDTEST_OFF ? 'off' : 'on'}`);
-    S.modes = { commit: RUNNER_COMMIT ? 'runner' : 'worker', handTest: HANDTEST_OFF ? 'off' : 'on' };
-    first += builderRules({ task, runnerCommit: RUNNER_COMMIT, handtest: HANDTEST_OFF ? 'off' : 'on', step: stepList.find((x) => uncommittedSteps(S.stepList, S.commitLog).includes(x.n)) || stepList[0], stepList, stepChecks, checkCount: checks.length });
+    if (RUNNER_COMMIT || HANDTEST !== 'on') L(`== brief modes: commit ${RUNNER_COMMIT ? 'runner' : 'worker'}, hand-testing ${HANDTEST}`);
+    S.modes = { commit: RUNNER_COMMIT ? 'runner' : 'worker', handTest: HANDTEST };
+    first += builderRules({ task, runnerCommit: RUNNER_COMMIT, handtest: HANDTEST, step: stepList.find((x) => uncommittedSteps(S.stepList, S.commitLog).includes(x.n)) || stepList[0], stepList, stepChecks, checkCount: checks.length });
     await send(sid, first + builderContext(repo, brief) + CHECK_HELP, BUILD);
     // A final "needs fixes" verdict no longer ends the lane. The findings go back to the same builder
     // session (context kept), the gates run again and the review runs again, up to REVIEW_FIXES rounds.
@@ -2020,7 +2022,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
             phase('fix', `fix round ${S.fixes}`); await send(sid, g.message, buildModel);
             continue;
           }
-          if (rc.next) { phase('build', `step ${rc.next.n}`); await send(sid, nextStepPrompt({ subject: rc.subject, next: rc.next, lines: stepChecks(rc.next.n), lastStep: stepList[stepCount - 1].n, handtest: HANDTEST_OFF ? 'off' : 'on' }) + CHECK_HELP, buildModel); continue; }
+          if (rc.next) { phase('build', `step ${rc.next.n}`); await send(sid, nextStepPrompt({ subject: rc.subject, next: rc.next, lines: stepChecks(rc.next.n), lastStep: stepList[stepCount - 1].n, handtest: HANDTEST }) + CHECK_HELP, buildModel); continue; }
         }
         phase('gate', 'running gates');
         // The git clean part runs first: a wrong tree ends the loop before any model call, and once it

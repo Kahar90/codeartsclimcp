@@ -50,7 +50,7 @@ const userEditsKept = (l) => fs.readFileSync(path.join(l.repo, 'notes.txt'), 'ut
 const refusal = "fatal: Unable to create '.git/index.lock': Permission denied";
 const [one, two, none, red, unknown, redWorker, handOnly, preDirty, preDirtyFallback] = await pool(4, [
   () => lane('one', { brief: brief1('COMMIT: runner\nHANDTEST: off\n'), script: ['write:page1.html=<p>1</p>'] }),
-  () => lane('two', { brief: brief2, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'] }),
+  () => lane('two', { brief: `${brief2}HANDTEST: batch\n`, script: ['write:page1.html=<p>1</p>', 'write:page2.html=<p>2</p>'] }),
   () => lane('none', { brief: brief1(''), script: ['write:page1.html=<p>1</p>', 'commit:1'] }),
   () => lane('red', { brief: `Goal: one page.\n1. Write page1.html. Commit.\nCHECK: ${failing}\nCOMMIT: runner\n`, script: ['write:page1.html=<p>1</p>'], env: { MAX_FIXES: '2' } }),
   () => lane('unknown', { brief: brief1('COMMIT: runner\n'), script: ['write:page1.html=<p>1</p>+write:.git/index=garbage', 'ok'] }),
@@ -74,6 +74,7 @@ check('two steps: the first prompt asks for step 1 only', /do step 1 now, then e
 check('two steps: the next prompt says step 1 was committed and asks for step 2', /The runner committed the previous step as "step 1: Write page1\.html\. Commit\."\. Now do step 2/.test(two.prompts[1]?.text || ''), (two.prompts[1]?.text || '').slice(0, 200));
 check('two steps: the first prompt names step 1\'s CHECK line, maps the steps and claims the lane folder for the runner', /The runner checks step 1 with CHECK line 1\b/.test(two.prompts[0]?.text || '') && /step 1: line 1; step 2: every line/.test(two.prompts[0]?.text || '') && /tasks\/work\.lane\/ is the runner's folder/.test(two.prompts[0]?.text || ''), (two.prompts[0]?.text || '').slice(-900));
 check('two steps: the next prompt says the last step is checked with every CHECK line', /The runner checks step 2 with every CHECK line/.test(two.prompts[1]?.text || ''), (two.prompts[1]?.text || '').slice(0, 400));
+check('HANDTEST: batch: step 1 defers the hand-test, the last step prompt carries the one-script batch, state records it', /Do not hand-test this step/.test(two.prompts[0]?.text || '') && !/ONE throwaway script/.test(two.prompts[0]?.text || '') && /ONE throwaway script/.test(two.prompts[1]?.text || '') && two.st?.modes?.handTest === 'batch', JSON.stringify(two.st?.modes));
 check('two steps: step 1 ran only its own CHECK line, step 2 every line', JSON.stringify((two.st?.runnerCommits || []).map((c) => c.checks)) === '[1,2]', JSON.stringify(two.st?.runnerCommits));
 
 // no line: the worker-commit path is unchanged

@@ -3,7 +3,7 @@
 // current step's own CHECK lines (or says it has none and that the last step is checked with all of them),
 // and the first prompt says tasks/<task>.lane/ is the runner's folder. Pure functions, no lane.
 import './lib/offline.mjs';
-import { builderRules, checksByStep, nextStepPrompt } from '../runner/briefmode.mjs';
+import { briefModes, builderRules, checksByStep, nextStepPrompt } from '../runner/briefmode.mjs';
 
 const results = [];
 const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${info ? '  ' + String(info).slice(0, 400) : ''}`);
@@ -35,6 +35,19 @@ check('a brief with no CHECK line gets no step map but keeps the runner folder r
 
 const off = builderRules({ ...base, runnerCommit: true, handtest: 'off', step: stepList[0] });
 check('HANDTEST: off with per-step commits: the stop rule is per step, not "every CHECK line passes"', /When this step is done and its CHECK lines pass, end your turn/.test(off) && !/Once every CHECK line passes/.test(off), off);
+
+// HANDTEST: batch: no ad hoc hand-testing while building; one throwaway script once every CHECK passes.
+const batchOne = builderRules({ task: 'work', runnerCommit: false, handtest: 'batch', step: stepList[0], stepList: [stepList[0]], stepChecks: () => [0], checkCount: 1 });
+check('HANDTEST: batch: once every CHECK passes, ONE throwaway script, run once, then deleted', /Once every CHECK line passes/.test(batchOne) && /ONE throwaway script/.test(batchOne) && /[Rr]un (the|it) (script )?once/.test(batchOne) && /delete the script/i.test(batchOne), batchOne);
+check('HANDTEST: batch: the script covers the brief\'s invalid-input rules and their natural variants', ['missing', 'repeated', 'conflicting', 'malformed', 'empty input', 'boundar', 'error path'].every((w) => batchOne.includes(w)), batchOne);
+check('HANDTEST: batch: no ad hoc hand-testing while building', /Do not hand-test while you build/.test(batchOne), batchOne);
+check('HANDTEST: batch, worker commits: the rule ends with the commit, not the runner', /commit/.test(batchOne.split('ONE throwaway script')[1] || '') && !/COMMIT: runner is set/.test(batchOne), batchOne);
+const batch1 = builderRules({ ...base, runnerCommit: true, handtest: 'batch', step: stepList[0] });
+check('HANDTEST: batch, per-step commits: an early step defers the hand-test to the last step', /Do not hand-test this step/.test(batch1) && !/ONE throwaway script/.test(batch1), batch1);
+const batchNext2 = nextStepPrompt({ subject: 's1', next: stepList[1], lines: stepChecks(2), lastStep: 3, handtest: 'batch' });
+const batchNext3 = nextStepPrompt({ subject: 's2', next: stepList[2], lines: stepChecks(3), lastStep: 3, handtest: 'batch' });
+check('HANDTEST: batch, per-step commits: only the last step prompt carries the batch hand-test', !/ONE throwaway script/.test(batchNext2) && /ONE throwaway script/.test(batchNext3) && /end your turn/.test(batchNext3.split('ONE throwaway script')[1] || ''), batchNext3);
+check('briefModes reads HANDTEST: batch', briefModes('HANDTEST: batch\n').handtest === 'batch' && briefModes('x').handtest === 'on' && briefModes('HANDTEST: OFF').handtest === 'off');
 
 for (const l of results) console.log(l);
 const fails = results.filter((l) => l.startsWith('FAIL')).length;
