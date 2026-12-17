@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { authProblem } from './authsignal.mjs';
-import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, buildEffortModel, dashUrl, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
+import { CA_ENTRY, CFG, EXE, REG, SKILL, alive, briefWarningLines, briefWarningsFor, buildEffortModel, dashUrl, effortBase, die, dur, ensureDash, git, gitRun, health, hhmmss, killTree, laneId, lanes, now, oneLine, parseHead, parseStatus, providerIssue, readJSON, registerModels, resultOf, sleep, splitModel, stepProgress, workerShell, writeAtomic, writeProbe } from './common.mjs';
 import { builderContext } from './context.mjs';
 import { classifyCheck, commitFallbackDecision, commitRefused, sleepPoll } from './controls.mjs';
 import { askedSubjects, briefModes, builderRules, carryHint, checkHelp, checksByStep, commitAsk, lineWords, nextStepPrompt, stepSubject } from './briefmode.mjs';
@@ -184,7 +184,10 @@ export async function runLane(repoArg, task, opts = {}) {
     try { fs.rmSync(path.join(REG, `${id}.json`), { force: true }); } catch {}
     process.exit(1);
   };
-  const effort = buildEffortModel((brief.match(/^\s*MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.build);
+  // Build effort: a brief line BUILD_EFFORT: <level|default> wins over env CA_BUILD_EFFORT, then the default.
+  const briefEffort = (brief.match(/^\s*BUILD_EFFORT:[ \t]*(\S+)/m) || [])[1];
+  const buildRef = (brief.match(/^\s*MODEL:\s*([\w.-]+\/[\w.-]+)/m) || [])[1] || CFG.build;
+  const effort = briefEffort !== undefined ? buildEffortModel(buildRef, briefEffort, 'BUILD_EFFORT: ') : buildEffortModel(buildRef);
   if (effort.issue) die(effort.issue);
   if (effort.warn) process.stderr.write(`warning: ${effort.warn}\n`);
   const BUILD = effort.ref;
@@ -206,7 +209,7 @@ export async function runLane(repoArg, task, opts = {}) {
   if (provider) die(provider.message);
   // A model the MaaS key cannot see fails every turn with a 404: refuse before the server starts. An
   // unreachable /models list is unknown, not missing, so the lane starts with a warning.
-  const modelIssue = await laneModelIssue(laneModels);
+  const modelIssue = await laneModelIssue(laneModels.map((m) => ({ ...m, ref: effortBase(m.ref) })));
   if (modelIssue.refuse) die(modelIssue.refuse);
   if (modelIssue.warn) process.stderr.write(`warning: ${modelIssue.warn}\n`);
   // REVIEW_FIXES: how many review-fix rounds a final "needs fixes" verdict may trigger in place. A brief
@@ -1050,7 +1053,7 @@ export async function runLane(repoArg, task, opts = {}) {
       }
       // The provider rejected the model itself: every retry fails the same way, so stop now (exit 1, not the
       // exit 3 that sends the lead to ca auth) and name the model.
-      if (cls === 'config') { L(`  ! model ${model} does not exist: ${what}`); return { ok: false, sid, reason: `config: model ${model} does not exist; run ca doctor for the available model IDs`, exit: 1, what }; }
+      if (cls === 'config') { L(`  ! model ${model} does not exist: ${what}`); return { ok: false, sid, reason: `config: model ${effortBase(model)} does not exist; run ca doctor for the available model IDs`, exit: 1, what }; }
       if (netErr) {
         const netWaitS = CFG.netWait > 0 ? CFG.netWait : 1800;
         let netLoggedAt = 0;

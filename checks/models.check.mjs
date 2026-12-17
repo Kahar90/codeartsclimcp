@@ -76,12 +76,12 @@ rows = await doctorRows(docRepo, 'http://127.0.0.1:9/openai/v1');
 check('doctor, unreachable /models: one warn row, no fail', rows.length === 1 && rows[0].status === 'warn', JSON.stringify(rows));
 
 // ---- 3. ca lane ----
-async function lane(name, list, script = ['ok'], env = {}) {
+async function lane(name, list, script = ['ok'], env = {}, brief = 'Reply done.\n') {
   const repo = path.join(tmp, name); fs.mkdirSync(path.join(repo, 'tasks'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'checks', 'lib', 'fake-codearts.cjs'), path.join(repo, 'serve'));
   fs.writeFileSync(path.join(repo, 'fake-script.json'), JSON.stringify(script));
   fs.writeFileSync(path.join(repo, '.gitignore'), 'fake-*.log\n');
-  fs.writeFileSync(path.join(repo, 'tasks', 'probe.md'), 'Reply done.\n');
+  fs.writeFileSync(path.join(repo, 'tasks', 'probe.md'), brief);
   const g = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
   g('init', '-q'); g('add', '-A'); g('-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'init');
   const r = await run(process.execPath, [CA, 'lane', repo, 'probe'], { cwd: repo, env: { ...base, MAAS_BASE_URL: list, ...env }, timeout: 100000 });
@@ -94,14 +94,18 @@ async function lane(name, list, script = ['ok'], env = {}) {
 // The step-review model only matters when step reviews are on (off by default since 0.13.0).
 const STEP_GONE = { STEP_REVIEW_MODEL: 'maas/deepseek-v4.1-flash-gone' };
 const dumpIn = (name) => ({ CA_DUMP_ENV: path.join(tmp, `${name}-env.json`) });
-const [renamed, live, offline, gone, stepOff, stepOn, effort, effortBad, noReview, reviewGone] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
+const [renamed, live, offline, gone, stepOff, stepOn, effort, effortBad, noReview, reviewGone, effGlm, effDefault, effBriefOn, effBriefOff] = await pool(4, [() => lane('renamed', stubUrl('renamed')), () => lane('live', stubUrl('live')), () => lane('offline', 'http://127.0.0.1:9/openai/v1'),
   () => lane('gone', stubUrl('live'), ['nomodel', 'ok']),
   () => lane('stepoff', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '' }),
   () => lane('stepon', stubUrl('live'), ['ok'], { ...STEP_GONE, NO_REVIEW: '', STEP_REVIEW: '1' }),
   () => lane('effort', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'none', ...dumpIn('effort') }),
   () => lane('effortbad', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'no ne' }),
   () => lane('noreview', stubUrl('live'), ['ok'], { REVIEW_MODEL: 'maas/glm-gone', NO_REVIEW: '1' }),
-  () => lane('reviewgone', stubUrl('live'), ['ok'], { REVIEW_MODEL: 'maas/glm-gone', NO_REVIEW: '' })]);
+  () => lane('reviewgone', stubUrl('live'), ['ok'], { REVIEW_MODEL: 'maas/glm-gone', NO_REVIEW: '' }),
+  () => lane('effglm', stubUrl('live'), ['ok'], { BUILD_MODEL: 'maas/glm-5.3' }),
+  () => lane('effdefault', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'default' }),
+  () => lane('effbriefon', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'default' }, 'BUILD_EFFORT: none\nReply done.\n'),
+  () => lane('effbriefoff', stubUrl('live'), ['ok'], { CA_BUILD_EFFORT: 'none' }, 'BUILD_EFFORT: default\nReply done.\n')]);
 check('lane, renamed list: refused with exit 1', renamed.code === 1, `${renamed.code} ${renamed.out.slice(-300)}`);
 check('lane, renamed list: no server started and no turn played', !/starting codearts server/.test(renamed.out) && !renamed.turns && !renamed.state, renamed.out.slice(-300));
 check('lane refusal names the build model and the closest ID, not the unused step-review model', /build, think fallback model maas\/deepseek-v4\.1-flash-1017 is not/.test(renamed.out) && /maas\/deepseek-v4\.1-flash-0901/.test(renamed.out), renamed.out.slice(-300));
@@ -111,7 +115,13 @@ check('NO_REVIEW=1: a missing review model does not stop the lane', noReview.cod
 check('with reviews on, a missing review model refuses the lane', reviewGone.code === 1 && !reviewGone.turns && /review model maas\/glm-gone is not/.test(reviewGone.out), `${reviewGone.code} ${reviewGone.out.slice(-300)}`);
 check('lane, live list: starts and finishes', live.code === 0 && live.turns === 1 && /DONE/.test(live.out), `${live.code} ${live.out.slice(-300)}`);
 // ---- CA_BUILD_EFFORT: the build model's calls carry options.reasoningEffort, nothing else changes ----
-check('no CA_BUILD_EFFORT: the build prompt uses the plain build model', live.prompts[0]?.model?.modelID === 'deepseek-v4.1-flash-1017', JSON.stringify(live.prompts[0]?.model));
+// Since 0.14.1 the default flash builder runs with thinking off unless the brief or env says otherwise.
+const buildId = (x) => x.prompts[0]?.model?.modelID;
+check('no CA_BUILD_EFFORT: the default flash builder uses the -effort-none alias', buildId(live) === 'deepseek-v4.1-flash-1017-effort-none', JSON.stringify(live.prompts[0]?.model));
+check('no CA_BUILD_EFFORT: a glm build model gets no effort (MaaS answers none with HTTP 400)', effGlm.code === 0 && buildId(effGlm) === 'glm-5.3', `${effGlm.code} ${JSON.stringify(effGlm.prompts[0]?.model)}`);
+check('CA_BUILD_EFFORT=default: the flash builder gets no effort (thinking on)', effDefault.code === 0 && buildId(effDefault) === 'deepseek-v4.1-flash-1017', `${effDefault.code} ${JSON.stringify(effDefault.prompts[0]?.model)}`);
+check('brief BUILD_EFFORT: none wins over CA_BUILD_EFFORT=default', effBriefOn.code === 0 && buildId(effBriefOn) === 'deepseek-v4.1-flash-1017-effort-none', `${effBriefOn.code} ${JSON.stringify(effBriefOn.prompts[0]?.model)}`);
+check('brief BUILD_EFFORT: default wins over CA_BUILD_EFFORT=none', effBriefOff.code === 0 && buildId(effBriefOff) === 'deepseek-v4.1-flash-1017', `${effBriefOff.code} ${JSON.stringify(effBriefOff.prompts[0]?.model)}`);
 const effortModels = (() => { try { return JSON.parse(effort.dump.OPENCODE_CONFIG_CONTENT).provider.maas.models; } catch { return {}; } })();
 const alias = effortModels['deepseek-v4.1-flash-1017-effort-none'];
 check('CA_BUILD_EFFORT=none: the lane starts (the alias sends the live model ID) and finishes', effort.code === 0 && effort.turns === 1, `${effort.code} ${effort.out.slice(-300)}`);

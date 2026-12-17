@@ -70,9 +70,13 @@ print a machine-readable line: `CA_RESULT {"lane":..,"result":..,"verdict":..,"e
   the CodeArts quota.
 - Per lane: first brief line `MODEL: maas/glm-5.3` (complex lanes only) and/or `REVIEW_MODEL: ...`. Globally: env
   `BUILD_MODEL`, `REVIEW_MODEL`. `NO_REVIEW=1` skips the review.
-- `CA_BUILD_EFFORT=<level>` (unset by default) sends that reasoning effort with the build model's calls
-  only (a `maas/` build model; the lane uses the alias `maas/<model>-effort-<level>`). DeepSeek V4.1 Flash
-  honours only `none` (thinking off); GLM 5.3 takes `low`, `high` or `max`. MaaS rejects other levels.
+- Build effort: the default flash builder (`maas/deepseek-v4.1-flash-1017`) runs with thinking off, effort
+  `none` (the lane uses the alias `maas/<model>-effort-<level>`); every other build model gets no effort.
+  `CA_BUILD_EFFORT=<level>` sends that reasoning effort with the build model's calls only (a `maas/` build
+  model), and `CA_BUILD_EFFORT=default` sends none (thinking on). A brief line `BUILD_EFFORT: <level|default>`
+  wins over the env var for that lane. DeepSeek V4.1 Flash honours only `none`; GLM 5.3 takes `low`, `high`
+  or `max` and MaaS rejects `none` and other levels with HTTP 400. Review, step-review and think-fallback calls
+  keep their defaults.
 - Step reviews (a short read-only review of each `step N:` commit while the builder works on) are off
   by default. Turn them on for one lane with a brief line `STEP_REVIEW: on`, or everywhere with env
   `STEP_REVIEW=1`. A brief line `STEP_REVIEW: off` wins over the env var. They use `STEP_REVIEW_MODEL`
