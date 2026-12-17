@@ -26,6 +26,8 @@
 - The runner asks the lane's CodeArts server for a new connection per request. A reused keep-alive socket that
   the server had closed failed a lane with `runner error: fetch failed` (ECONNRESET), most often after a runner
   commit; under load 7 of 8 runs of the runner-commit check lost a lane that way, and 0 of 8 after the change.
+- The folder-trust and plan locks wait when Windows reports EPERM for a lock file another writer is deleting,
+  instead of failing the lane that hit it.
 - `CA_BUILD_EFFORT=<level>` (unset by default) sends that reasoning effort with the build model's calls only,
   through the alias `maas/<model>-effort-<level>`. DeepSeek V4.1 Flash honours only `none`; GLM 5.3 takes
   `low`, `high` or `max`.
