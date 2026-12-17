@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.1 (2026-12-17)
+
+- A MaaS content-filter refusal that arrives as a session error (HTTP 403 `ModelArts.81011`, "Input text may
+  contain sensitive information") is a `refusal`, not an auth failure. Before, any 403 read as auth: bench run
+  v2-S-v2n-3 ended `failed / missing (auth)` with exit 3, which sends the lead to `ca auth`. The final review
+  takes the same path as a refusal in reply text: one fresh review session, then `needs review` with the
+  content filter named in the reason. A refused builder turn gets one fresh session, then the lane fails with
+  exit 1 and the content filter named. A real 401/403 credential error still ends with exit 3.
+- The default flash builder (`maas/deepseek-v4.1-flash-1017`) runs with thinking off: with `CA_BUILD_EFFORT`
+  unset it sends reasoning effort `none`. In the step 4i bench this configuration (v2n) used 58% and 42% fewer
+  fresh tokens and 30% and 19% less wall time on S and M, with hidden tests equal. Other build models get no
+  effort (GLM answers `none` with HTTP 400). `CA_BUILD_EFFORT=default` turns thinking back on, and a brief line
+  `BUILD_EFFORT: <level|default>` wins over the env var for that lane. The think fallback is unchanged.
+
+
 ## 0.14.0 (2026-12-17)
 
 - A brief with a `CHECK` line now runs `COMMIT: runner` and `HANDTEST: batch` by default: the runner commits
