@@ -49,7 +49,8 @@ export function withPlanLock(planFile, fn) {
   // and never edit without the lock, so two lanes starting together cannot lose each other's lane.
   while (fd === null) {
     try { fd = fs.openSync(lock, 'wx'); } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      // EPERM: on Windows a lock another lane is deleting is still there (delete pending); it is held.
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
       let age = 0; try { age = now() - fs.statSync(lock).mtimeMs; } catch {}
       if (age > 20000) { try { fs.rmSync(lock, { force: true }); } catch {} continue; }
       if (now() - t0 > 30000) throw new Error(`plan file is locked by another lane (${lock})`);

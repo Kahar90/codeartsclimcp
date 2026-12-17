@@ -33,11 +33,13 @@ export const isUnder = (list, p) => {
 };
 
 // Exclusive lock beside the file. A lock older than LOCK_STALE_MS belongs to a crashed writer: remove it.
+// On Windows a lock another writer is deleting is still there in a delete-pending state, and creating it fails
+// with EPERM instead of EEXIST (checks/trustrace.check.mjs under load): both mean held, so wait.
 function lock(file, timeoutMs) {
   const lk = `${file}.lock`; const end = Date.now() + timeoutMs;
   for (;;) {
     try { const fd = fs.openSync(lk, 'wx'); fs.writeSync(fd, String(process.pid)); fs.closeSync(fd); return () => { try { fs.rmSync(lk, { force: true }); } catch {} }; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
     }
     try { if (Date.now() - fs.statSync(lk).mtimeMs > LOCK_STALE_MS) { fs.rmSync(lk, { force: true }); continue; } } catch {}
     if (Date.now() > end) throw new Error(`settings lock ${lk} held for over ${Math.round(timeoutMs / 1000)}s`);
