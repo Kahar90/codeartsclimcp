@@ -997,7 +997,7 @@ export async function runLane(repoArg, task, opts = {}) {
   async function drive(sid, model, agent, label, resumeText, freshSession) {
     curModel = model; curAgent = agent;
     if (label === 'build' || label === 'fix') builderSessions.add(sid);
-    let interruptions = 0, sameSessionFails = 0, thinkStalls = 0, rateHits = 0, rateWaited = 0;
+    let interruptions = 0, sameSessionFails = 0, thinkStalls = 0, rateHits = 0, rateWaited = 0, refusals = 0;
     for (;;) {
       const o = await waitTurn(sid);
       if (o.kind === 'idle') return { ok: true, sid };
@@ -1027,16 +1027,27 @@ export async function runLane(repoArg, task, opts = {}) {
       const what = o.kind === 'error' ? `${o.error.name || 'error'}: ${oneLine(o.error.data?.message || o.error.message || '', 200)}` : (o.what || o.kind);
       // The transport itself is down (DNS, connect, reset, unreachable, fetch failed): wait for the
       // network instead of spending a retry. Auth problems are handled separately below.
-      const netErr = o.kind === 'error' && rawCls !== 'auth' && rawCls !== 'config' && isNetworkError(what);
+      const netErr = o.kind === 'error' && rawCls !== 'auth' && rawCls !== 'config' && rawCls !== 'refusal' && isNetworkError(what);
       const cls = netErr ? 'transport' : rawCls;
       S.interruptions.push({ at: now(), phase: label, kind: cls, what }); save(true);
       // A rejected key can look like a plain 503 (AK/SK) or a maas/ authorization error: the classifier
       // reads the server log, so catch it here even when the error class is not 'auth'. End at once.
-      if (o.kind === 'error') {
+      if (o.kind === 'error' && cls !== 'refusal') {
         const ap = keyProblem(model, what);
         if (ap) { L(`  ! ${ap.message}`); S.keysMessage = ap.message; return { ok: false, sid, reason: 'auth', exit: 3, what: ap.message, keys: ap.message }; }
       }
       if (cls === 'auth') return { ok: false, sid, reason: 'auth', exit: 3, what };
+      // The content filter refused the input (a MaaS 403, not a key problem). A review returns at once: the
+      // final review's refusal path starts its one fresh session. A builder turn gets one fresh session here
+      // (the old session's context is what tripped the filter); a second refusal ends the phase.
+      if (cls === 'refusal') {
+        if (!freshSession || refusals++) return { ok: false, sid, reason: 'refusal', exit: 1, what };
+        sid = await newSession(`${task} ${label} (fresh after refusal)`); sameSessionFails = 0;
+        if (label === 'build' || label === 'fix') { builderSessions.add(sid); S.buildSession = sid; }
+        say(`content filter refused the ${label} turn (${oneLine(what, 120)}); one fresh session ${sid}`);
+        await send(sid, freshSession('refusal', what), model, agent);
+        continue;
+      }
       // The provider rejected the model itself: every retry fails the same way, so stop now (exit 1, not the
       // exit 3 that sends the lead to ca auth) and name the model.
       if (cls === 'config') { L(`  ! model ${model} does not exist: ${what}`); return { ok: false, sid, reason: `config: model ${model} does not exist; run ca doctor for the available model IDs`, exit: 1, what }; }
@@ -1506,6 +1517,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
   // A provider content filter answers the whole review with one canned sentence (glm-5.3 on MaaS). A short
   // reply with that sentence and no VERDICT line is a refusal, not a review.
   const isRefusal = (text) => { const t = String(text || '').trim(); return t.length < 400 && !VERDICT_LINE.test(t) && /involves sensitive information|please try a new topic/i.test(t); };
+  // The same refusal can also arrive as a session error (MaaS 403 ModelArts.81011): drive() returns reason 'refusal'.
+  const refused = (r) => (r.ok ? isRefusal(r.text) : r.reason === 'refusal');
+  const refusalText = (r) => oneLine(r.ok ? r.text : r.what || '', 120);
   const applyFinalReview = async (rsid, rres, head0, from, at) => {
     const text = String(rres.text || '').trim();
     let body = text || `(no review text: ${rres.reason || 'empty'})`;
@@ -1727,7 +1741,14 @@ Message from the lead: ${rk.text}` : ''), model, agent);
           // when the session error is set: a turn that errors mid-reply can leave a partial assistant
           // message whose fresh id would otherwise be accepted as this turn's verdict. Fail here so the
           // normal final review takes over with its retry and auth detection instead.
-          if (sx(rec.sid).error) return { sid: rec.sid, ok: false, reason: 'error', text: fresh.text, reused: rec.reused };
+          // A content-filter refusal (MaaS 403) goes to the final review's one refusal path, not this fallback.
+          const serr = sx(rec.sid).error;
+          if (serr && classifyError(serr) === 'refusal') {
+            const what = `${serr.name || 'error'}: ${oneLine(serr.data?.message || serr.message || '', 200)}`;
+            S.interruptions.push({ at: now(), phase: 'review', kind: 'refusal', what }); save(true);
+            return { sid: rec.sid, ok: false, reason: 'refusal', what, text: fresh.text, reused: rec.reused };
+          }
+          if (serr) return { sid: rec.sid, ok: false, reason: 'error', text: fresh.text, reused: rec.reused };
           if (sawBusy || fresh.ok) {
             return fresh.ok
               ? { sid: rec.sid, ok: true, reason: '', text: fresh.text, msgId: fresh.msgId, reused: rec.reused }
@@ -1875,7 +1896,7 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         // fresh review (and never auto-accept a verdict) after the lead ended it.
         if (o.reason === 'stopped' || o.reason === 'timeout' || o.reason === 'server-died') { reviewHalt = { reason: o.reason, exit: 1, forced: '' }; return; }
       }
-    } else if (!rr.ok && fr.spec && rr.reason !== 'cancelled') {
+    } else if (!rr.ok && fr.spec && rr.reason !== 'cancelled' && rr.reason !== 'refusal') {
       L(`== speculative review did not finish (${rr.reason}); running the normal final review`);
       await discardSpecReview();
       if (S.specReview) { S.specReview.used = false; save(true); }
@@ -1903,8 +1924,9 @@ Message from the lead: ${rk.text}` : ''), model, agent);
     }
     // A content-filter refusal gets one fresh session with the same model and the same prompt. A second
     // refusal ends the lane as a missing verdict does, with the refusal named in the end reason.
-    if (rr.ok && isRefusal(rr.text)) {
-      L(`== reviewer refused (content filter: ${oneLine(rr.text, 120)}); starting one fresh review session on ${REVIEW}`);
+    if (refused(rr)) {
+      L(`== reviewer refused (content filter: ${refusalText(rr)}); starting one fresh review session on ${REVIEW}`);
+      if (fr.spec) { await discardSpecReview(); if (S.specReview) { S.specReview.used = false; save(true); } }
       const fr2 = await startFinalReview(fr.prev, true);
       fr = asNormalFr(fr2);
       rr = await fr2.promise;
@@ -1912,8 +1934,8 @@ Message from the lead: ${rk.text}` : ''), model, agent);
         const fresh = await freshReviewReply(fr.sid, fr.baseline);
         rr = fresh.ok ? { ...rr, text: fresh.text, msgId: fresh.msgId || null } : { sid: fr.sid, ok: false, reason: fresh.reason || 'empty', text: fresh.text || '' };
       }
-      if (rr.ok && isRefusal(rr.text)) {
-        reviewRefused = `the reviewer (${REVIEW}) refused the review twice with a content-filter reply: "${oneLine(rr.text, 120)}"`;
+      if (refused(rr)) {
+        reviewRefused = `the reviewer (${REVIEW}) refused the review twice with a content-filter reply: "${refusalText(rr)}"`;
         L(`! ${reviewRefused}`);
       }
     }
@@ -2024,7 +2046,10 @@ Message from the lead: ${rk.text}` : ''), model, agent);
       for (;;) {
         const r = await drive(sid, buildModel, undefined, S.fixes ? 'fix' : 'build', resumeMsg, contBrief);
         sid = r.sid; S.buildSession = sid;
-        if (!r.ok) { reason = r.reason; exitCode = r.exit || 1; if (r.keys) S.keysMessage = r.keys; break; }
+        if (!r.ok) {
+          reason = r.reason === 'refusal' ? `the builder (${buildModel}) was refused twice by the content filter: "${oneLine(r.what, 120)}"` : r.reason;
+          exitCode = r.exit || 1; if (r.keys) S.keysMessage = r.keys; break;
+        }
         // The builder is idle: give a step review still in flight a short grace so a nearly done finding
         // can be steered in, then cancel it. The final review reads the whole range anyway, so waiting
         // minutes for a slow step review only delays the gates (measured: 1.3 to 3.4 min per lane).

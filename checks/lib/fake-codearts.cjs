@@ -8,6 +8,7 @@
 //   net        busy, session error "TypeError: fetch failed", idle
 //   auth       writes a service=auth sign-in error to stdout (the server log) first, then like net
 //   nomodel    busy, session error "APIError: The model specified ... does not exist" (MaaS 404), idle
+//   refuse     busy, session error: the MaaS content-filter 403 (ModelArts.81011), idle
 //   steps:1,2  commits page<N>.html as "step N: thing N" for each listed N, FAKE_STEP_GAP_MS apart
 //              (default 6000), then answers
 //   fix        writes and commits `fixed` as "fix: make the check pass", then answers
@@ -23,6 +24,7 @@
 //   { errorAfter: MS }        after the turn goes idle, emit a session error (error-reuse fallback)
 //   { retry: 'TEXT' }         the review session reports a model-service retry with TEXT as it starts
 //   { once: true }            the pair answers only the first prompt it matches; later prompts skip it
+//   { refuse: true }          no reply: the turn ends with the MaaS content-filter 403 session error
 // Env hooks:
 //   FAKE_PROMPT_FAIL=REGEX    prompt_async answers HTTP 500 for prompts whose text matches (logged to
 //                             fake-prompt-fails.log, not fake-prompts.log); FAKE_PROMPT_FAIL_N limits it to
@@ -44,6 +46,9 @@ const { execFileSync, spawn } = require('node:child_process');
 const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 // Keep the fake's own logs out of the lane's git clean gate, whatever the repo's .gitignore says.
 try { const ex = '.git/info/exclude'; const cur = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : ''; if (!/^fake-\*\.log$/m.test(cur)) { fs.mkdirSync('.git/info', { recursive: true }); fs.appendFileSync(ex, '\nfake-*.log\n'); } } catch {}
+// The content-filter refusal as MaaS sent it (bench run v2-S-v2n-3, events.jsonl): HTTP 403, ModelArts.81011.
+const REFUSAL_ERR = { name: 'APIError', data: { message: 'Input text may contain sensitive information. Modify the request and try again.', statusCode: 403, isRetryable: false,
+  responseBody: '{"error":{"code":"ModelArts.81011","message":"Input text may contain sensitive information. Modify the request and try again.","param":null,"type":"Forbidden"},"error_code":"ModelArts.81011","error_msg":"Input text may contain sensitive information. Modify the request and try again."}' } };
 let script = ['ok']; try { script = JSON.parse(fs.readFileSync('fake-script.json', 'utf8')); } catch {}
 let reviews = []; try { reviews = JSON.parse(fs.readFileSync('fake-review.json', 'utf8')); } catch {}
 const stepGap = Number(process.env.FAKE_STEP_GAP_MS || 6000);
@@ -76,6 +81,7 @@ function playReview(sid, text) {
   if (opts.once) opts.used = true;
   const ms = /STEP VERDICT/.test(text) && process.env.FAKE_STEP_REVIEW_MS ? Number(process.env.FAKE_STEP_REVIEW_MS) : reviewMs;
   if (opts.retry) { setStatus(sid, 'retry', { attempt: 1, message: String(opts.retry) }); later(sid, 300, () => setStatus(sid, 'busy')); }
+  if (opts.refuse) { later(sid, ms, () => emit('session.error', { sessionID: sid, error: REFUSAL_ERR })); later(sid, ms + 200, () => finish(sid)); return; }
   later(sid, ms, () => {
     // A reviewer-time mutation: write (and optionally commit) files while the review turn runs. Used to
     // prove the runner revalidates HEAD and the work tree after the review.
@@ -172,6 +178,7 @@ function playBuild(sid) {
   if (kind === 'auth') process.stdout.write('ERROR  2026-11-07T19:53:08.839 +1340ms service=auth "fake sign-in failure 503{}"\n');
   if (kind === 'rate') for (let a = 1; a <= 3; a++) later(sid, 100 * a, () => setStatus(sid, 'retry', { attempt: a, message: 'Too many requests, the rate limit is 1000000 tokens per minute.' }));
   const err = kind === 'rate' ? { name: 'MessageAbortedError', data: { message: 'Aborted' } }
+    : kind === 'refuse' ? REFUSAL_ERR
     : kind === 'nomodel' ? { name: 'APIError', data: { message: 'The model specified by the model parameter in the request does not exist. See the MaaS API Reference and specify a valid model name.', statusCode: 404 } }
     : { name: 'UnknownError', data: { message: 'TypeError: fetch failed' } };
   later(sid, 500, () => emit('session.error', { sessionID: sid, error: err }));

@@ -1,6 +1,7 @@
 // The session-error classifier (runner/errclass.mjs) that decides how a lane recovers: a model the
 // provider says does not exist is a config error (stop at once), while a session-not-found 404 stays a
-// retryable error so resume can handle it. The end-to-end lane replay lives in models.check.mjs.
+// retryable error so resume can handle it, and a content-filter 403 is a refusal, not auth. The end-to-end
+// lane replays live in models.check.mjs (config) and reviewverdict.check.mjs (refusal).
 import './lib/offline.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,8 +23,20 @@ is('"model" and "does not exist" in different sentences', api('The model v4.1 an
 is('bare HTTP 404', api('Request failed with status code 404'), 'other');
 is('a "model" field next to another missing thing', { name: 'APIError', data: { model: 'maas/glm-5.3', message: 'Resource does not exist' } }, 'other');
 
+// refusal: the MaaS content filter answers with HTTP 403 ModelArts.81011. This is the session error the
+// bench run v2-S-v2n-3 recorded (events.jsonl), which 0.14.0 classified as auth (exit 3, "run ca auth").
+const recorded = { name: 'APIError', data: { message: 'Input text may contain sensitive information. Modify the request and try again.', statusCode: 403, isRetryable: false,
+  responseHeaders: { connection: 'keep-alive', 'content-length': '330', 'content-type': 'application/json', server: 'CW', 'x-session-id': 'ses_d7e9981d8ffe4MRXPJxP3KYH6I' },
+  responseBody: '{"error":{"code":"ModelArts.81011","message":"Input text may contain sensitive information. Modify the request and try again.","param":null,"type":"Forbidden"},"error_code":"ModelArts.81011","error_msg":"Input text may contain sensitive information. Modify the request and try again.","span_id":"30d6296ce2fc23006df0b3cb4e505823"}',
+  metadata: { url: 'http://127.0.0.1:56586/m/v2-S-v2n-3-1-202612170027/chat/completions' } } };
+is('recorded 4i event (403 ModelArts.81011)', recorded, 'refusal');
+is('ModelArts.81011 code alone, with 403', api('{"error_code":"ModelArts.81011","error_msg":"Forbidden"}', { statusCode: 403 }), 'refusal');
+is('"may contain sensitive information" text alone', api('Input text may contain sensitive information.'), 'refusal');
+
 // auth keeps priority over config, and the existing classes are unchanged
 is('rejected credentials', api('Authentication failed: 401'), 'auth');
+is('plain 403 credential error', api('Forbidden: invalid credentials', { statusCode: 403, responseBody: '{"error_code":"ModelArts.4104","error_msg":"Forbidden"}' }), 'auth');
+is('bare HTTP 403', api('Request failed with status code 403'), 'auth');
 is('fetch failed', { name: 'UnknownError', data: { message: 'TypeError: fetch failed' } }, 'transport');
 
 // rate: CodeArts retries a 429 itself, then aborts the turn; the abort is a rate limit only when a retry
